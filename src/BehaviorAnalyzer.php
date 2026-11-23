@@ -24,11 +24,10 @@ final class BehaviorAnalyzer
     const OPEN_ROUTE_SINKS = ['wp_insert_user' => 1, 'wp_create_user' => 1, 'wp_update_user' => 1, 'wp_set_auth_cookie' => 1, 'add_role' => 1, 'activate_plugin' => 1, 'activate_plugins' => 1, 'file_put_contents' => 1, 'move_uploaded_file' => 1, 'unserialize' => 1, 'system' => 1, 'exec' => 1, 'shell_exec' => 1, 'passthru' => 1, 'popen' => 1, 'proc_open' => 1, 'assert' => 1];
     const EXFIL = ['wp_remote_post' => 1, 'wp_remote_get' => 1, 'wp_remote_request' => 1, 'wp_safe_remote_post' => 1, 'curl_setopt' => 1, 'curl_setopt_array' => 1, 'mail' => 1, 'wp_mail' => 1, 'file_put_contents' => 1, 'fwrite' => 1, 'fputs' => 1, 'error_log' => 1];
     const SYSTEM_WRITERS = ['file_put_contents' => 1, 'fopen' => 1, 'copy' => 1, 'rename' => 1, 'symlink' => 1];
-    const CRAWLERS = '/googlebot|bingbot|yandexbot|baiduspider|slurp|duckduckbot|facebookexternalhit/i';
+    const CRAWLERS = '/googlebot|bingbot|yandexbot|baiduspider|slurp|duckduckbot|facebookexternalhit|^(?:google|bing|yandex|baidu)$/i';
     const LOADER_WRAPPERS = '#(?:phar|zip|data|expect|compress\.zlib|compress\.bzip2)://|php://(?:filter|input)#i';
     const MEDIA_PATH = '/\.(?:jpe?g|png|gif|webp|ico|bmp|svg|pdf|zip|mp3|mp4|txt|log|dat|bin)$/i';
     const SYSTEM_PERSISTENCE = '#authorized_keys|/etc/cron|\.bashrc|\.bash_profile#i';
-    const MIN_GOTOS = 5;
 
     private $t = [];
     private $n = 0;
@@ -52,8 +51,6 @@ final class BehaviorAnalyzer
         $taint = [];
         $strings = [];
         $names = [];
-        $literals = [];
-        $hasDecoder = false;
         $userHideLine = null;
         $helpers = $this->requestHelpers();
         $scope = self::freshScope();
@@ -63,7 +60,6 @@ final class BehaviorAnalyzer
 
             if ($id === T_CONSTANT_ENCAPSED_STRING) {
                 $value = $this->unquote($text);
-                $literals[] = [$value, $line];
                 if (strtolower($value) === 'administrator') {
                     $scope['adminLiteral'] = true;
                 }
@@ -109,8 +105,9 @@ final class BehaviorAnalyzer
                 if (isset(self::SOURCES[$text])) {
                     $scope['source'] = true;
                 }
-                if ($text === '$_SERVER' && $this->text($i + 1) === '[' && ($this->t[$i + 2][0] ?? 0) === T_CONSTANT_ENCAPSED_STRING
-                    && $this->unquote($this->t[$i + 2][1]) === 'HTTP_USER_AGENT') {
+                // The key may be unquoted, as in $_SERVER[HTTP_USER_AGENT].
+                if ($text === '$_SERVER' && $this->text($i + 1) === '[' && $this->unquote((string) $this->text($i + 2)) === 'HTTP_USER_AGENT'
+                    || ($text === '$_SERVER' && $this->text($i + 1) === '[' && $this->text($i + 2) === 'HTTP_USER_AGENT')) {
                     $scope['userAgent'] = true;
                 }
                 $next = $this->text($i + 1);
@@ -118,7 +115,16 @@ final class BehaviorAnalyzer
                 $member = $this->isMemberToken($prev);
                 if (($next === '=' || $next === '.=') && !$member) {
                     $end = $this->statementEnd($i + 2);
-                    $flow = $this->classify($i + 2, $end, $taint);
+                    // A closure that reads the request is not itself request data, so calling it is safe.
+                    $isClosure = in_array($this->t[$i + 2][0] ?? 0, [T_FUNCTION, T_FN, T_STATIC], true);
+                    $flow = $isClosure ? [] : $this->classify($i + 2, $end, $taint);
+                    if ($next === '=') {
+                        if ($this->keepsFixedBase($i + 2, $end, $scope['fixedPaths'])) {
+                            $scope['fixedPaths'][$text] = true;
+                        } else {
+                            unset($scope['fixedPaths'][$text]);
+                        }
+                    }
                     if ($this->readsPassword($i + 2, $end, $scope['pwdVars'])) {
                         $scope['pwdVars'][$text] = true;
                     }
@@ -153,7 +159,7 @@ final class BehaviorAnalyzer
                 if (isset($flow['decoded']) || isset($flow['remote'])) {
                     $this->hit('BEH-INCLUDE-PAYLOAD', 'critical', $line, 'Decoded or remote data is included as code', 'Include paths built from decoded or downloaded data can load a hidden payload.');
                 } elseif (isset($flow['request'])) {
-                    if ($this->hasFixedBase($i + 1)) {
+                    if ($this->hasFixedBase($i + 1) || $this->isFixedVariable($i + 1, $scope['fixedPaths'])) {
                         $this->hit('BEH-INCLUDE-PREFIXED', 'medium', $line, 'Request data selects a file under a fixed directory', 'Confirm the value is validated, because path traversal could escape the directory.');
                     } else {
                         $this->hit('BEH-INCLUDE-REQUEST', 'high', $line, 'Request data controls an include path', 'A visitor may be able to choose which file executes.');
@@ -174,9 +180,6 @@ final class BehaviorAnalyzer
                 continue;
             }
             $names[$name] = true;
-            if (isset(self::DECODERS[$name])) {
-                $hasDecoder = true;
-            }
             if (isset($helpers[$name])) {
                 $scope['source'] = true;
             }
@@ -247,14 +250,18 @@ final class BehaviorAnalyzer
         }
 
         $this->flushScope($scope);
-        $this->fileLevel($literals, $hasDecoder, $userHideLine);
-        return array_values($this->hits);
+        $this->fileLevel($userHideLine);
+        return array_merge(
+            array_values($this->hits),
+            (new ObfuscationAnalyzer())->analyze($this->t, $this->lines),
+            (new WebshellAnalyzer())->analyze($this->t, $this->lines)
+        );
     }
 
     private static function freshScope(): array
     {
         return ['source' => false, 'adminLine' => null, 'adminLiteral' => false, 'jsHeader' => null, 'remoteEcho' => false,
-            'userAgent' => false, 'crawler' => false, 'cloakLine' => null, 'authCookie' => null, 'fixedLogin' => false, 'authCheck' => false, 'pwdVars' => []];
+            'userAgent' => false, 'crawler' => false, 'cloakLine' => null, 'authCookie' => null, 'fixedLogin' => false, 'authCheck' => false, 'pwdVars' => [], 'fixedPaths' => []];
     }
 
     /** Checks signals that only count when they occur together in one function. */
@@ -348,11 +355,25 @@ final class BehaviorAnalyzer
     private function loaderPath(int $start, int $end, int $line): void
     {
         $path = $this->literalText($start, $end);
+        if (stripos($path, 'phar://') === 0 && $this->mapsOwnPhar()) {
+            return;
+        }
         if (preg_match(self::LOADER_WRAPPERS, $path)) {
             $this->hit('BEH-STREAM-LOADER', 'critical', $line, 'Code is loaded through a PHP stream wrapper', 'Wrappers can run a payload hidden in an image or encoded data.', 'high');
         } elseif (preg_match(self::MEDIA_PATH, trim($path))) {
             $this->hit('BEH-INCLUDE-MEDIA', 'high', $line, 'A media or data file is included as PHP', 'Payloads are often stored in files that do not look like code.', 'medium');
         }
+    }
+
+    /** A PHAR stub loads from its own archive, which is how PHAR files normally work. */
+    private function mapsOwnPhar(): bool
+    {
+        foreach ($this->t as [$id, $text]) {
+            if ($id === T_STRING && strtolower($text) === 'mapphar') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Joins the literal strings in a range, including variables holding a known string. */
@@ -560,6 +581,31 @@ final class BehaviorAnalyzer
         return false;
     }
 
+    /** A path built from a constant stays rooted there, even after passing through apply_filters(). */
+    private function keepsFixedBase(int $start, int $end, array $fixed): bool
+    {
+        if ($this->hasFixedBase($start)) {
+            return true;
+        }
+        if ($this->name($start) !== 'apply_filters') {
+            return false;
+        }
+        for ($k = $start; $k <= $end && $k < $this->n; $k++) {
+            if ($this->t[$k][0] === T_VARIABLE && isset($fixed[$this->t[$k][1]])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isFixedVariable(int $start, array $fixed): bool
+    {
+        while ($this->text($start) === '(') {
+            $start++;
+        }
+        return ($this->t[$start][0] ?? 0) === T_VARIABLE && isset($fixed[$this->t[$start][1]]) && in_array($this->text($start + 1), [')', ';'], true);
+    }
+
     private function callbackUnsets(int $start, int $end): bool
     {
         for ($k = $start; $k <= $end; $k++) {
@@ -607,7 +653,7 @@ final class BehaviorAnalyzer
         return $k === $end + 1;
     }
 
-    private function fileLevel(array $literals, bool $hasDecoder, ?int $userHideLine): void
+    private function fileLevel(?int $userHideLine): void
     {
         if ($userHideLine !== null) {
             if ($this->excludesAccounts()) {
@@ -615,33 +661,6 @@ final class BehaviorAnalyzer
             } else {
                 $this->hit('BEH-USER-LIST-FILTER', 'low', $userHideLine, 'Code filters the admin user list', 'Usually harmless, but confirm that it does not hide accounts.');
             }
-        }
-        if ($hasDecoder) {
-            foreach ($literals as [$value, $line]) {
-                if (strlen($value) >= 2048 && preg_match('/^[A-Za-z0-9+\/=\s\\\\x]+$/', $value)) {
-                    $this->hit('BEH-ENCODED-BLOB', 'medium', $line, 'Large encoded string in a file that decodes data', 'Encoded blobs are commonly used to hide payloads.');
-                    break;
-                }
-            }
-        }
-        $gotos = 0;
-        $statements = 0;
-        foreach ($this->t as [$id, $text]) {
-            if ($id === T_GOTO) {
-                $gotos++;
-            } elseif ($id === 0 && $text === ';') {
-                $statements++;
-            }
-        }
-        if ($gotos >= self::MIN_GOTOS && $gotos * 10 >= $statements) {
-            $line = 1;
-            foreach ($this->t as [$id, , $tokenLine]) {
-                if ($id === T_GOTO) {
-                    $line = $tokenLine;
-                    break;
-                }
-            }
-            $this->hit('BEH-GOTO-OBFUSCATION', 'high', $line, 'Control flow is scrambled with goto', 'Obfuscators use dense goto jumps to hide what code does.', 'medium');
         }
     }
 

@@ -11,6 +11,8 @@ final class JsAnalyzer
 {
     const MINER = '/\bcoinhive\b|coin-hive\.|\bcoinimp\b|\bcryptonight\b|webminepool|crypto-loot|\bdeepminer\b|stratum\+tcp:\/\//i';
     const DECODE = '(?:window\.)?(?:atob|unescape|decodeURIComponent|String\.fromCharCode)\s*\(';
+    /** decodeURIComponent is left out because apps routinely use it on their own redirect URLs. */
+    const REDIRECT_DECODE = '(?:window\.)?(?:atob|unescape|String\.fromCharCode)\s*\(';
     const CARD_FIELD = '/\b(?:cardnumber|card[-_]number|cc[-_]?num(?:ber)?|cvv2?|cvc)\b/i';
     const EXFIL = '/new\s+Image\s*\(|sendBeacon\s*\(|\bfetch\s*\(|XMLHttpRequest|new\s+WebSocket\s*\(/';
     const SKIM_WINDOW = 1200;
@@ -26,20 +28,30 @@ final class JsAnalyzer
         $this->match($hits, $js, '/\b(?:eval|Function)\s*\(\s*' . self::DECODE . '/', 'JS-DECODED-EXEC', 'high', 'medium', 'JavaScript runs decoded code', 'Injected scripts hide their real behavior this way.');
         $this->match($hits, $js, '/document\.write\s*\(\s*' . self::DECODE . '/', 'JS-DECODED-EXEC', 'high', 'medium', 'JavaScript writes decoded markup', 'Injected scripts hide their real behavior this way.');
         $this->match($hits, $js, '/\.src\s*=\s*' . self::DECODE . '/', 'JS-HIDDEN-LOADER', 'high', 'medium', 'Script or image URL is hidden with encoding', 'Loaders hide the address of the attacker\'s server.');
-        $this->match($hits, $js, '/\blocation(?:\.href)?\s*=\s*' . self::DECODE . '|\blocation\.(?:replace|assign)\s*\(\s*' . self::DECODE . '/', 'JS-HIDDEN-REDIRECT', 'high', 'medium', 'Redirect target is hidden with encoding', 'Malicious redirects send visitors to spam or scam pages.');
+        $this->match($hits, $js, '/\blocation(?:\.href)?\s*=\s*' . self::REDIRECT_DECODE . '|\blocation\.(?:replace|assign)\s*\(\s*' . self::REDIRECT_DECODE . '/', 'JS-HIDDEN-REDIRECT', 'high', 'medium', 'Redirect target is hidden with encoding', 'Malicious redirects send visitors to spam or scam pages.');
         $this->skimmer($hits, $js);
         if (preg_match_all('/\b_0x[a-f0-9]{4,}\b/', $js) >= self::MIN_OBFUSCATED_NAMES
             && preg_match('/createElement\s*\(|\beval\b|\blocation\b|\batob\b/', $js, $m, PREG_OFFSET_CAPTURE)) {
-            $hits[] = $this->hit($js, $m[0][1], 'JS-OBFUSCATED', 'medium', 'low', 'Heavily obfuscated JavaScript', 'Some commercial code is obfuscated, but injected malware usually is too.');
+            $hits[] = $this->hit($js, $m[0][1], 'OBFUSCATED-JS', 'medium', 'low', 'Heavily obfuscated JavaScript', 'Some commercial code is obfuscated, but injected malware usually is too.');
+        }
+        if (preg_match('/(?:var|let|const)\s+([\w$]+)\s*=\s*' . self::REDIRECT_DECODE . '.{0,2000}?\blocation(?:\.href)?\s*=\s*\1\b/s', $js, $m, PREG_OFFSET_CAPTURE)
+            || preg_match('/(?:var|let|const)\s+([\w$]+)\s*=\s*' . self::REDIRECT_DECODE . '.{0,2000}?\blocation\.(?:replace|assign)\s*\(\s*\1\b/s', $js, $m, PREG_OFFSET_CAPTURE)) {
+            $hits[] = $this->hit($js, $m[0][1], 'JS-HIDDEN-REDIRECT', 'high', 'medium', 'Redirect target is hidden with encoding', 'Malicious redirects send visitors to spam or scam pages.');
+        }
+        if (preg_match('/String\.fromCharCode\s*\(\s*(?:\d{2,3}\s*,\s*){11,}\d{2,3}\s*\)/', $js, $m, PREG_OFFSET_CAPTURE)) {
+            $hits[] = $this->hit($js, $m[0][1], 'OBFUSCATED-JS-CHARCODES', 'high', 'medium', 'JavaScript text is spelled out with character codes', 'Injected scripts hide URLs and code this way.');
         }
         return $hits;
     }
 
-    /** Miner references can also be embedded in PHP templates. */
-    public function miner(string $text): array
+    /** Miners and obfuscated scripts can also be embedded in PHP templates. */
+    public function embedded(string $text): array
     {
         $hits = [];
         $this->match($hits, $text, self::MINER, 'JS-MINER', 'critical', 'high', 'Cryptocurrency miner reference', 'Miners use visitors\' devices or the server to mine for the attacker.');
+        if (preg_match_all('/\b_0x[a-f0-9]{4,}\b/', $text, $m, PREG_OFFSET_CAPTURE) >= self::MIN_OBFUSCATED_NAMES) {
+            $hits[] = $this->hit($text, $m[0][0][1], 'OBFUSCATED-JS', 'high', 'medium', 'Obfuscated JavaScript inside a PHP file', 'Injected scripts are commonly hidden in theme templates this way.');
+        }
         return $hits;
     }
 

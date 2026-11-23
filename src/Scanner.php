@@ -5,6 +5,8 @@ namespace WPTriage;
 final class Scanner
 {
     const MAX_TIMELINE = 2000;
+    const NOT_CODE = ['woff' => 1, 'woff2' => 1, 'ttf' => 1, 'eot' => 1, 'otf' => 1, 'mp3' => 1, 'mp4' => 1, 'webm' => 1, 'ogg' => 1, 'wav' => 1, 'zip' => 1, 'gz' => 1, 'tgz' => 1, 'tar' => 1, 'bz2' => 1, '7z' => 1, 'rar' => 1, 'pdf' => 1, 'mo' => 1, 'map' => 1, 'css' => 1, 'scss' => 1, 'less' => 1, 'sql' => 1, 'js' => 1, 'mjs' => 1];
+    const DOCUMENT = ['txt' => 1, 'md' => 1, 'html' => 1, 'htm' => 1, 'xml' => 1, 'json' => 1, 'log' => 1, 'tpl' => 1, 'twig' => 1, 'svg' => 1, 'csv' => 1, 'po' => 1, 'pot' => 1, 'yml' => 1, 'yaml' => 1, 'rst' => 1, 'stub' => 1, 'dist' => 1];
 
     private $client;
     private $indicators;
@@ -40,18 +42,7 @@ final class Scanner
         $files = (new FileWalker())->walk($site->root, $report, $progress);
         $progress->done(Progress::plural(count($files), 'file'));
 
-        $progress->stage('Verifying integrity');
-        $verified = (new IntegrityScanner($this->client, $report, $progress))->scan($site, $files);
-        $progress->done(number_format(count($verified)) . ' match official releases');
-
-        $progress->stage('Checking locations');
-        (new InventoryScanner($report, $progress))->scan($site, $files, $verified);
-        $this->indicators->matchPlugins($site->plugins, $report);
-        $progress->done(Progress::plural(count($files), 'file') . ' checked');
-
-        $progress->stage('Analyzing code');
-        $this->analyzeCode($site, $files, $verified, $report);
-        $progress->done(Progress::plural($report->stats['analyzed'], 'file') . ' analyzed');
+        $verified = $this->inspect($site, $files, $report);
 
         $progress->stage('Known vulnerabilities');
         if ($this->feed !== null) {
@@ -86,6 +77,29 @@ final class Scanner
         $config->publicFiles($site, $files, $verified);
         $this->timeline($files, $verified, $report);
         return $report;
+    }
+
+    /**
+     * Runs the integrity, location, and code stages on a list of files.
+     *
+     * @return array<string,bool> files proven identical to an official release
+     */
+    public function inspect(Site $site, array $files, Report $report): array
+    {
+        $progress = $this->progress;
+        $progress->stage('Verifying integrity');
+        $verified = (new IntegrityScanner($this->client, $report, $progress))->scan($site, $files);
+        $progress->done(number_format(count($verified)) . ' match official releases');
+
+        $progress->stage('Checking locations');
+        (new InventoryScanner($report, $progress))->scan($site, $files, $verified);
+        $this->indicators->matchPlugins($site->plugins, $report);
+        $progress->done(Progress::plural(count($files), 'file') . ' checked');
+
+        $progress->stage('Analyzing code');
+        $this->analyzeCode($site, $files, $verified, $report);
+        $progress->done(Progress::plural($report->stats['analyzed'], 'file') . ' analyzed');
+        return $verified;
     }
 
     /** Orders flagged files by change time, plus all unverified code changed since --since. */
@@ -154,6 +168,7 @@ final class Scanner
                 continue;
             }
             if (!Util::isExecutable($path)) {
+                $this->hiddenCode($analyzer, $path, $file, $referenced, $report);
                 continue;
             }
             if ($file['size'] > Util::MAX_FILE_BYTES) {
@@ -176,12 +191,39 @@ final class Scanner
         }
     }
 
+    /** PHP stored under another extension can still be run by an include or a handler rule. */
+    private function hiddenCode(BehaviorAnalyzer $analyzer, string $path, array $file, array $referenced, Report $report): void
+    {
+        $extension = strtolower((string) pathinfo($path, PATHINFO_EXTENSION));
+        if (strpos($path, 'wp-content/uploads/') === 0 || isset(self::NOT_CODE[$extension]) || $file['size'] > Util::MAX_FILE_BYTES || $file['size'] === 0) {
+            return;
+        }
+        $data = Util::read($file['abs']);
+        if ($data === null || stripos($data, '<?php') === false) {
+            return;
+        }
+        $hits = $analyzer->analyze($data);
+        $root = Util::referenceRoot($path);
+        $serious = false;
+        foreach ($hits as $hit) {
+            $severity = $root !== null && !isset($referenced[$root]) && !empty($hit['component_severity']) ? $hit['component_severity'] : $hit['severity'];
+            $serious = $serious || Finding::SEVERITIES[$severity] >= Finding::SEVERITIES['high'];
+        }
+        // Documentation often shows PHP examples, so those formats need a serious finding too.
+        $document = isset(self::DOCUMENT[$extension]) || strncmp($data, '#!', 2) === 0 || (bool) preg_match('/(?:[._]example|[._]sample|\.phpt)$/i', $path);
+        if ($serious || !$document) {
+            $this->addHits($hits, 'behavior', $path, $referenced, $report);
+            $report->add(new Finding('INV-HIDDEN-PHP', $serious ? 'high' : 'medium', 'inventory', 'PHP code stored under a non-PHP file name', $path, null, null,
+                'Attackers hide payloads this way and load them with an include or a handler rule.'));
+        }
+    }
+
     private function analyzeOne(BehaviorAnalyzer $analyzer, JsAnalyzer $js, string $path, string $code, array $referenced, Report $report): void
     {
         $report->stats['analyzed']++;
         $this->indicators->matchContent($path, $code, $report);
         $this->addHits($analyzer->analyze($code), 'behavior', $path, $referenced, $report);
-        $this->addHits($js->miner($code), 'javascript', $path, $referenced, $report);
+        $this->addHits($js->embedded($code), 'javascript', $path, $referenced, $report);
     }
 
     /**
@@ -194,7 +236,7 @@ final class Scanner
         $root = Util::referenceRoot($path);
         foreach ($hits as $hit) {
             $severity = $root !== null && !isset($referenced[$root]) && !empty($hit['component_severity']) ? $hit['component_severity'] : $hit['severity'];
-            $report->add(new Finding($hit['rule'], $severity, $category, $hit['title'], $path, $hit['line'], $hit['evidence'], $hit['why']));
+            $report->add(new Finding($hit['rule'], $severity, $hit['category'] ?? $category, $hit['title'], $path, $hit['line'], $hit['evidence'], $hit['why']));
         }
     }
 }

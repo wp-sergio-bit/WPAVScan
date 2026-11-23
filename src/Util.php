@@ -122,6 +122,8 @@ final class Util
     /** True for a file that only returns literal data, such as a generated *.asset.php manifest. */
     public static function isDataOnlyPhp(string $code): bool
     {
+        // The standard direct-access guard does not change what the file does.
+        $code = (string) preg_replace('/\bif\s*\(\s*!\s*defined\s*\(\s*[\'"]ABSPATH[\'"]\s*\)\s*\)\s*(?:\{\s*(?:exit|die)\s*(?:\(\s*\))?\s*;(?:\s*\/\/[^\n]*)?\s*\}|(?:exit|die)\s*(?:\(\s*\))?\s*;)/', '', $code, 1);
         $allowed = [T_OPEN_TAG, T_CLOSE_TAG, T_RETURN, T_ARRAY, T_DOUBLE_ARROW, T_CONSTANT_ENCAPSED_STRING, T_LNUMBER, T_DNUMBER];
         $returns = false;
         $previous = null;

@@ -34,9 +34,11 @@ Keep the tool and its reports outside the site. wptriage refuses to write a repo
 | Layer | Examples |
 | --- | --- |
 | Integrity | Modified, missing, or extra core files. Plugins via official checksums. Themes via official release zips. |
-| Unverified code | PHP in uploads, double extensions, hidden files, MU-plugins, drop-ins, PHP in asset folders, image/PHP polyglots, core-name typosquats, quarantined files. |
-| Server config | `.htaccess` handlers that run images as PHP, `DirectoryIndex` hijacks, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rogue sitemaps and `robots.txt`. |
+| Unverified code | PHP in uploads and unknown folders, PHP under non-PHP names, doorway pages, double extensions, hidden files, MU-plugins, drop-ins, image/PHP polyglots, core-name typosquats, quarantined files. |
+| Server config | `.htaccess` handlers that run images as PHP, malware lockout rules, source disclosure, symlink browsing, `DirectoryIndex` hijacks, weakened `php.ini` settings, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rogue sitemaps and `robots.txt`. |
 | Behavior | Request data reaching `eval`, commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, stream-wrapper loaders, and obfuscation. |
+| Obfuscation | Any code written to hide itself is flagged as `OBFUSCATED-*`: character-by-character strings, escaped text, generated names, indexed calls, split or packed data, and `goto` scrambling. |
+| Attacker tools | Recognized by capability, not name: web file managers, uploaders, credential harvesters, droppers, secret-token backdoors, self-deleting scripts, and forged file dates. |
 | JavaScript | Card skimmers, miners, and hidden loaders or redirects in unverified files and stored content. |
 | Database | Privileged and recent accounts, application passwords, active sessions, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, metadata, comments, cron, and snippets, plus spam content and hidden links. |
 | Known vulnerabilities | Installed core, plugin, and theme versions matched locally against the Wordfence Intelligence feed. Optional. |
@@ -105,7 +107,10 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 ```bash
 php tests/run.php
 php tests/clean-site.php /path/to/unmodified/wordpress
+php tests/benchmark.php /path/to/malware-samples
 ```
+
+The benchmark reads samples as text and never executes them. Check both scripts when changing a rule, so that detection and false positives are measured together.
 
 Test samples are inert strings that are parsed but never executed. Please do not submit live malware samples.
 

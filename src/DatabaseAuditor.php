@@ -685,7 +685,7 @@ final class DatabaseAuditor
             'Snippet plugins execute this code, and file scanners cannot see it.'));
         $this->indicators->matchContent($path, $code, $this->report);
         foreach ($analyzer->analyze($code) as $hit) {
-            $this->report->add(new Finding($hit['rule'], $hit['severity'], 'behavior', $hit['title'], $path, $hit['line'], $hit['evidence'], $hit['why']));
+            $this->report->add(new Finding($hit['rule'], $hit['severity'], $hit['category'] ?? 'behavior', $hit['title'], $path, $hit['line'], $hit['evidence'], $hit['why']));
         }
     }
 

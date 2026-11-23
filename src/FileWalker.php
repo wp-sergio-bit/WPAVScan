@@ -6,8 +6,9 @@ namespace WPTriage;
 final class FileWalker
 {
     /** @return array<string,array{abs:string,size:int,link:bool}> keyed by site-relative path */
-    public function walk(string $root, Report $report): array
+    public function walk(string $root, Report $report, ?Progress $progress = null): array
     {
+        $progress = $progress ?? Progress::off();
         $files = [];
         $stack = [''];
         while ($stack !== []) {
@@ -25,6 +26,7 @@ final class FileWalker
                 }
                 $childRel = $rel === '' ? $name : $rel . '/' . $name;
                 $abs = $root . '/' . $childRel;
+                $progress->update(count($files), null, $childRel);
                 if (is_link($abs)) {
                     $files[$childRel] = ['abs' => $abs, 'size' => 0, 'link' => true];
                 } elseif (is_dir($abs)) {

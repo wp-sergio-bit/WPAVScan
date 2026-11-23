@@ -7,29 +7,39 @@ final class IntegrityScanner
 {
     private $client;
     private $report;
+    private $progress;
+    private $step = 0;
+    private $steps = 1;
 
-    public function __construct(ChecksumClient $client, Report $report)
+    public function __construct(ChecksumClient $client, Report $report, ?Progress $progress = null)
     {
         $this->client = $client;
         $this->report = $report;
+        $this->progress = $progress ?? Progress::off();
     }
 
     /** @return array<string,bool> */
     public function scan(Site $site, array $files): array
     {
+        $this->steps = 1 + count($site->plugins) + count($site->themes);
         $verified = $this->core($site, $files);
+        $this->step = 1;
         foreach ($site->plugins as $plugin) {
             $this->component('plugin', $plugin, 'wp-content/plugins/', $files, $verified);
+            $this->step++;
         }
         foreach ($site->themes as $theme) {
             $this->component('theme', $theme, 'wp-content/themes/', $files, $verified);
+            $this->step++;
         }
+        $this->progress->update($this->steps, $this->steps, '', true);
         $this->report->stats['verified'] = count($verified);
         return $verified;
     }
 
     private function core(Site $site, array $files): array
     {
+        $this->progress->update(0, $this->steps, "core {$site->version}", true);
         $result = $this->client->core($site->version, $site->locale);
         if ($result['status'] !== ChecksumClient::OK && $site->locale !== 'en_US') {
             $result = $this->client->core($site->version, 'en_US');
@@ -41,6 +51,7 @@ final class IntegrityScanner
 
         $verified = [];
         foreach ($result['files'] as $path => $hashes) {
+            $this->progress->update(0, $this->steps, "core: {$path}");
             $exists = isset($files[$path]) && !$files[$path]['link'];
             if (strpos($path, 'wp-content/') === 0) {
                 if ($exists && $this->matches($files[$path]['abs'], $hashes)) {
@@ -83,6 +94,7 @@ final class IntegrityScanner
     private function component(string $type, array $item, string $base, array $files, array &$verified): void
     {
         $slug = $item['slug'];
+        $this->progress->update($this->step, $this->steps, "{$type} {$slug}", true);
         $prefix = $base . $slug . '/';
         $local = [];
         foreach ($files as $path => $file) {
@@ -110,6 +122,7 @@ final class IntegrityScanner
         $rulePrefix = 'INT-' . strtoupper($type);
         $label = ucfirst($type);
         foreach ($result['files'] as $rel => $hashes) {
+            $this->progress->update($this->step, $this->steps, "{$slug}: {$rel}");
             $path = $prefix . $rel;
             if (isset($verified[$path])) {
                 continue;

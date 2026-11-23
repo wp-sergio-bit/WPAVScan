@@ -6,11 +6,13 @@ final class Scanner
 {
     private $client;
     private $indicators;
+    private $progress;
 
-    public function __construct(ChecksumClient $client, Indicators $indicators)
+    public function __construct(ChecksumClient $client, Indicators $indicators, ?Progress $progress = null)
     {
         $this->client = $client;
         $this->indicators = $indicators;
+        $this->progress = $progress ?? Progress::off();
     }
 
     /** @param callable|null $connect returns a Database, or null to skip the database */
@@ -25,30 +27,50 @@ final class Scanner
             'themes' => count($site->themes),
         ];
 
-        $files = (new FileWalker())->walk($site->root, $report);
-        $verified = (new IntegrityScanner($this->client, $report))->scan($site, $files);
-        (new InventoryScanner($report))->scan($site, $files, $verified);
-        $this->indicators->matchPlugins($site->plugins, $report);
-        $this->analyzeCode($site, $files, $verified, $report);
+        $progress = $this->progress;
+        $progress->watch($report);
 
+        $progress->stage('Discovering files');
+        $files = (new FileWalker())->walk($site->root, $report, $progress);
+        $progress->done(Progress::plural(count($files), 'file'));
+
+        $progress->stage('Verifying integrity');
+        $verified = (new IntegrityScanner($this->client, $report, $progress))->scan($site, $files);
+        $progress->done(number_format(count($verified)) . ' match official releases');
+
+        $progress->stage('Checking locations');
+        (new InventoryScanner($report, $progress))->scan($site, $files, $verified);
+        $this->indicators->matchPlugins($site->plugins, $report);
+        $progress->done(Progress::plural(count($files), 'file') . ' checked');
+
+        $progress->stage('Analyzing code');
+        $this->analyzeCode($site, $files, $verified, $report);
+        $progress->done(Progress::plural($report->stats['analyzed'], 'file') . ' analyzed');
+
+        $progress->stage('Auditing database');
         if ($connect !== null) {
             try {
+                $progress->update(null, null, 'connecting', true);
                 $db = $connect($report);
                 if ($db !== null) {
-                    (new DatabaseAuditor($db, $site, $this->indicators, $report))->audit();
+                    (new DatabaseAuditor($db, $site, $this->indicators, $report, 30, null, $progress))->audit();
                 }
             } catch (\Throwable $e) {
                 $report->stats['database'] = 'failed';
                 $report->gap('Database audit failed: ' . Util::clean($e->getMessage(), 140));
             }
         }
+        $progress->done((string) $report->stats['database']);
         return $report;
     }
 
     private function analyzeCode(Site $site, array $files, array $verified, Report $report): void
     {
         $analyzer = new BehaviorAnalyzer();
+        $total = count($files);
+        $index = 0;
         foreach ($files as $path => $file) {
+            $this->progress->update(++$index, $total, $path);
             if ($file['link']) {
                 continue;
             }

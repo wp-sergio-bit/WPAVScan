@@ -24,6 +24,8 @@ Options:
   --offline              Use cached reference data only
   --cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
   --no-color             Disable terminal colors
+  --progress             Print status to stderr even when it is not a terminal
+  --no-progress          Do not print scan status
   -h, --help             Show this help
 
 Exit codes:
@@ -34,7 +36,7 @@ Exit codes:
 
 TXT;
 
-    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-color', 'help', 'version'];
+    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-color', 'progress', 'no-progress', 'help', 'version'];
     const VALUES = ['format', 'output', 'min-severity', 'fail-on', 'db-sqlite', 'cache-dir'];
 
     public function run(array $argv): int
@@ -84,7 +86,19 @@ TXT;
         $this->assertCacheOutsideSite($cache, $site->root);
         $client = new ChecksumClient($cache, isset($options['offline']));
         $indicators = Indicators::load(dirname(__DIR__) . '/rules/indicators.json');
-        $report = (new Scanner($client, $indicators))->scan($site, $this->connector($site, $options));
+        $progress = new Progress(STDERR, Progress::resolveMode(
+            function_exists('stream_isatty') && stream_isatty(STDERR),
+            getenv('TERM') === false ? null : (string) getenv('TERM'),
+            isset($options['progress']),
+            isset($options['no-progress']),
+            DIRECTORY_SEPARATOR === '\\'
+        ));
+        try {
+            $report = (new Scanner($client, $indicators, $progress))->scan($site, $this->connector($site, $options));
+        } finally {
+            $progress->stop();
+        }
+        $progress->finish($report);
 
         $color = $output === null && $format === 'text' && !isset($options['no-color'])
             && getenv('NO_COLOR') === false && function_exists('stream_isatty') && stream_isatty(STDOUT);

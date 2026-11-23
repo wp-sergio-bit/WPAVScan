@@ -9,6 +9,7 @@ use WPTriage\Cli;
 use WPTriage\DatabaseAuditor;
 use WPTriage\Indicators;
 use WPTriage\MysqlDatabase;
+use WPTriage\Progress;
 use WPTriage\Report;
 use WPTriage\Scanner;
 use WPTriage\Site;
@@ -339,6 +340,32 @@ check('database wrapper blocks stacked queries', $stacked);
 $gapReport = new Report();
 $gapReport->gap('offline');
 check('incomplete scan is not clean', $gapReport->exitCode('high') === 3);
+
+check('progress is live in a terminal', Progress::resolveMode(true, 'xterm', false, false) === Progress::LIVE);
+check('progress is plain in a dumb terminal', Progress::resolveMode(true, 'dumb', false, false) === Progress::PLAIN);
+check('progress is silent when redirected', Progress::resolveMode(false, 'xterm', false, false) === Progress::OFF);
+check('progress can be forced when redirected', Progress::resolveMode(false, null, true, false) === Progress::PLAIN);
+check('no-progress wins', Progress::resolveMode(true, 'xterm', true, true) === Progress::OFF);
+$safe = Progress::safeDetail("evil\033[2J\x9B31m\xE2\x80\xAEname.php");
+check('progress detail is printable ASCII', (bool) preg_match('/^[\x20-\x7E]+$/D', $safe));
+check('progress detail is bounded', strlen(Progress::safeDetail(str_repeat('a', 500))) === Progress::DETAIL_WIDTH);
+
+$plainStream = fopen('php://memory', 'w+');
+$plainReport = (new Scanner($client, $indicators, new Progress($plainStream, Progress::PLAIN)))->scan($site, null);
+rewind($plainStream);
+$plainLog = (string) stream_get_contents($plainStream);
+check('plain progress covers every stage', substr_count($plainLog, 'started') === Progress::STAGES);
+check('plain progress has no escape codes', strpos($plainLog, "\033") === false);
+check('progress does not change findings', count($plainReport->findings()) === count((new Scanner($client, $indicators))->scan($site, null)->findings()));
+
+$liveStream = fopen('php://memory', 'w+');
+$live = new Progress($liveStream, Progress::LIVE);
+$live->stage('Interrupted');
+$live->update(1, 2, 'file.php', true);
+$live->stop();
+$live->stop();
+rewind($liveStream);
+check('stop clears the live line', substr((string) stream_get_contents($liveStream), -4) === "\r\033[K");
 
 removeTree($root);
 unlink($dbFile);

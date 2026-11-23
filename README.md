@@ -57,7 +57,11 @@ wptriage scan <path> [options]
 --offline              Use cached reference data only
 --cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
 --no-color             Disable terminal colors
+--progress             Print status to stderr even when it is not a terminal
+--no-progress          Do not print scan status
 ```
+
+In a terminal, scan status updates live on stderr. When stderr is redirected, wptriage stays silent unless you pass `--progress`, which prints plain log lines. The report on stdout is never affected.
 
 | Exit code | Meaning |
 | --- | --- |

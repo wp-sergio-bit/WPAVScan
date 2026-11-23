@@ -59,6 +59,11 @@ final class Report
         return $counts;
     }
 
+    public function findingCount(): int
+    {
+        return count($this->findings);
+    }
+
     public function isComplete(): bool
     {
         return $this->gaps === [];

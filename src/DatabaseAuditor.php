@@ -17,9 +17,11 @@ final class DatabaseAuditor
     private $recentDays;
     private $now;
     private $prefix;
+    private $progress;
 
-    public function __construct(Database $db, Site $site, Indicators $indicators, Report $report, int $recentDays = 30, ?int $now = null)
+    public function __construct(Database $db, Site $site, Indicators $indicators, Report $report, int $recentDays = 30, ?int $now = null, ?Progress $progress = null)
     {
+        $this->progress = $progress ?? Progress::off();
         if (!preg_match('/^[A-Za-z0-9_]+$/', $site->tablePrefix)) {
             throw new \RuntimeException('Unsafe table prefix in wp-config.php.');
         }
@@ -44,19 +46,25 @@ final class DatabaseAuditor
         };
         $roles = [];
         if ($has('options')) {
+            $this->progress->update(null, null, 'roles and settings', true);
             $roles = $this->roles();
             $this->settings($roles);
             $this->activePlugins();
+            $this->progress->update(null, null, 'cron', true);
             $this->cron();
+            $this->progress->update(null, null, 'options', true);
             $this->options();
         }
         if ($has('users') && $has('usermeta')) {
+            $this->progress->update(null, null, 'users', true);
             $this->users($roles);
         }
         if ($has('posts')) {
+            $this->progress->update(null, null, 'posts', true);
             $this->posts();
         }
         if ($has('snippets')) {
+            $this->progress->update(null, null, 'snippets', true);
             $this->snippets();
         }
         if (!empty($this->site->config['MULTISITE']) || $has('blogs')) {
@@ -199,12 +207,14 @@ final class DatabaseAuditor
         $skip = ['cron' => 1, 'rewrite_rules' => 1, $this->prefix . 'user_roles' => 1];
         $last = 0;
         $seen = 0;
+        $read = 0;
         while (true) {
             $rows = $this->db->select("SELECT option_id, option_name, option_value FROM {$table} WHERE option_id > ? ORDER BY option_id LIMIT " . self::BATCH, [$last]);
             if ($rows === []) {
                 return;
             }
             foreach ($rows as $row) {
+                $this->progress->update(++$read, null, 'options');
                 $last = (int) $row['option_id'];
                 $name = (string) $row['option_name'];
                 $this->indicators->matchOption($table, $name, $this->report);
@@ -306,6 +316,7 @@ final class DatabaseAuditor
                 return;
             }
             foreach ($rows as $row) {
+                $this->progress->update($seen + 1, null, 'posts');
                 $last = (int) $row['id'];
                 $path = "db:{$table}/" . $last;
                 $content = (string) $row['content'];

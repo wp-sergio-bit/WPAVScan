@@ -11,15 +11,20 @@ final class InventoryScanner
     ];
 
     private $report;
+    private $progress;
 
-    public function __construct(Report $report)
+    public function __construct(Report $report, ?Progress $progress = null)
     {
         $this->report = $report;
+        $this->progress = $progress ?? Progress::off();
     }
 
     public function scan(Site $site, array $files, array $verified): void
     {
+        $total = count($files);
+        $index = 0;
         foreach ($files as $path => $file) {
+            $this->progress->update(++$index, $total, $path);
             if (isset($verified[$path])) {
                 continue;
             }

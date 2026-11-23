@@ -63,7 +63,7 @@ final class Site
     /** Extracts literal define() values and $table_prefix using the tokenizer only. */
     public static function parseConfig(string $code): array
     {
-        $tokens = array_values(array_filter(@token_get_all($code), function ($t) {
+        $tokens = array_values(array_filter(Util::tokens($code), function ($t) {
             return !is_array($t) || !in_array($t[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true);
         }));
         $defines = [];

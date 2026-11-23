@@ -10,6 +10,7 @@ final class IntegrityScanner
     private $progress;
     private $step = 0;
     private $steps = 1;
+    private $failed = [];
 
     public function __construct(ChecksumClient $client, Report $report, ?Progress $progress = null)
     {
@@ -33,6 +34,10 @@ final class IntegrityScanner
             $this->step++;
         }
         $this->progress->update($this->steps, $this->steps, '', true);
+        if ($this->failed !== []) {
+            $this->report->stats['reference_unavailable'] = $this->failed;
+            $this->report->gap(Progress::plural(count($this->failed), 'component') . ' could not be verified because reference data was unavailable' . $this->reason() . '.');
+        }
         $this->report->stats['verified'] = count($verified);
         return $verified;
     }
@@ -45,7 +50,8 @@ final class IntegrityScanner
             $result = $this->client->core($site->version, 'en_US');
         }
         if ($result['status'] !== ChecksumClient::OK) {
-            $this->report->gap("Core checksums for WordPress {$site->version} are unavailable, so core was not verified.");
+            $reason = $result['status'] === ChecksumClient::ERROR ? $this->reason() : '';
+            $this->report->gap("Core checksums for WordPress {$site->version} are unavailable{$reason}, so core was not verified.");
             return [];
         }
 
@@ -57,6 +63,10 @@ final class IntegrityScanner
                 if ($exists && $this->matches($files[$path]['abs'], $hashes)) {
                     $verified[$path] = true;
                 }
+                continue;
+            }
+            // The sample config is commonly deleted after install. A symlink in its place is still reported.
+            if ($path === 'wp-config-sample.php' && !isset($files[$path])) {
                 continue;
             }
             if (!$exists) {
@@ -112,7 +122,9 @@ final class IntegrityScanner
                 : $this->client->theme($slug, $item['version']);
         }
         if ($result['status'] === ChecksumClient::ERROR) {
-            $this->report->gap("Reference data for {$type} {$slug} could not be fetched.");
+            // A failed download says nothing about the component, so it is a coverage gap and not a finding.
+            $this->failed[] = trim($type . ' ' . $slug . ' ' . (string) $item['version']);
+            return;
         }
         if ($result['status'] !== ChecksumClient::OK) {
             $this->unverified($type, $slug, $item['version'], $prefix, $local, $verified);
@@ -130,9 +142,10 @@ final class IntegrityScanner
             $exists = isset($local[$rel]) && !$local[$rel]['link'];
             $code = Util::isExecutable($rel);
             if (!$exists) {
-                $this->report->add(new Finding($rulePrefix . '-MISSING', $code ? 'medium' : 'low', 'integrity', "{$label} file is missing", $path, null, null,
-                    "Expected in the official {$slug} {$item['version']} release."));
-            } elseif ($this->matches($local[$rel]['abs'], $hashes)) {
+                // Files absent from a plugin or theme are deliberately not reported.
+                continue;
+            }
+            if ($this->matches($local[$rel]['abs'], $hashes)) {
                 $verified[$path] = true;
             } else {
                 $this->report->add(new Finding($rulePrefix . '-MODIFIED', $code ? 'high' : (preg_match('/(^|\/)(readme|changelog)[^\/]*$/i', $rel) ? 'info' : 'low'), 'integrity', "{$label} file differs from the official release", $path, null, null,
@@ -159,9 +172,15 @@ final class IntegrityScanner
             return;
         }
         $this->report->stats['unverified_components'][] = trim($type . ' ' . $slug . ' ' . (string) $version);
-        $this->report->add(new Finding('INV-UNVERIFIED-COMPONENT', 'low', 'inventory', "No official reference for {$type} {$slug}", rtrim($prefix, '/'), null,
+        $this->report->add(new Finding('INV-UNVERIFIED-COMPONENT', 'info', 'inventory', "No official reference for {$type} {$slug}", rtrim($prefix, '/'), null,
             "{$count} code files, version " . ($version ?? 'unknown'),
             'Premium, custom, or removed code cannot be proven clean. Compare it with a vendor package.'));
+    }
+
+    private function reason(): string
+    {
+        $error = $this->client->lastError();
+        return $error === null ? '' : ' (' . Util::clean($error, 180) . ')';
     }
 
     private function matches(string $abs, array $hashes): bool

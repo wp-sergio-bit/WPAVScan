@@ -18,10 +18,13 @@ final class DatabaseAuditor
     private $now;
     private $prefix;
     private $progress;
+    private $admins = [];
+    private $js;
 
     public function __construct(Database $db, Site $site, Indicators $indicators, Report $report, int $recentDays = 30, ?int $now = null, ?Progress $progress = null)
     {
         $this->progress = $progress ?? Progress::off();
+        $this->js = new JsAnalyzer();
         if (!preg_match('/^[A-Za-z0-9_]+$/', $site->tablePrefix)) {
             throw new \RuntimeException('Unsafe table prefix in wp-config.php.');
         }
@@ -36,7 +39,7 @@ final class DatabaseAuditor
 
     public function audit(): void
     {
-        foreach (['options', 'users', 'usermeta', 'posts'] as $table) {
+        foreach (['options', 'users', 'usermeta', 'posts', 'postmeta', 'comments'] as $table) {
             if (!$this->db->tableExists($this->prefix . $table)) {
                 $this->report->gap("Database table {$this->prefix}{$table} was not found, so its checks did not run.");
             }
@@ -58,10 +61,32 @@ final class DatabaseAuditor
         if ($has('users') && $has('usermeta')) {
             $this->progress->update(null, null, 'users', true);
             $this->users($roles);
+            $this->progress->update(null, null, 'account access', true);
+            $this->guarded('Account access', function () use ($has) {
+                $this->accountAccess($has('options'));
+            });
         }
         if ($has('posts')) {
             $this->progress->update(null, null, 'posts', true);
             $this->posts();
+            if ($this->hasColumn('posts', 'post_title')) {
+                $this->progress->update(null, null, 'spam content', true);
+                $this->spamContent($has('options'));
+            } else {
+                $this->report->gap('The posts table has no post_title column, so spam content was not checked.');
+            }
+        }
+        if ($has('postmeta')) {
+            $this->progress->update(null, null, 'post metadata', true);
+            $this->guarded('Post metadata', function () {
+                $this->postmeta();
+            });
+        }
+        if ($has('comments')) {
+            $this->progress->update(null, null, 'comments', true);
+            $this->guarded('Comment', function () {
+                $this->comments();
+            });
         }
         if ($has('snippets')) {
             $this->progress->update(null, null, 'snippets', true);
@@ -152,6 +177,7 @@ final class DatabaseAuditor
         }
         $a = preg_replace('/^www\./i', '', (string) parse_url($siteurl, PHP_URL_HOST));
         $b = preg_replace('/^www\./i', '', (string) parse_url($home, PHP_URL_HOST));
+        $this->report->siteHosts = array_values(array_unique(array_filter([ConfigAuditor::host((string) $a), ConfigAuditor::host((string) $b)])));
         if ($a !== '' && $b !== '' && strcasecmp($a, $b) !== 0) {
             $this->report->add(new Finding('DB-URL-MISMATCH', 'medium', 'database', 'siteurl and home use different hosts', "db:{$table}/siteurl", null, "{$a} vs {$b}",
                 'Attackers change these to redirect visitors, though some setups differ on purpose.'));
@@ -208,8 +234,9 @@ final class DatabaseAuditor
         $last = 0;
         $seen = 0;
         $read = 0;
+        $autoload = $this->hasColumn('options', 'autoload') ? ', autoload' : '';
         while (true) {
-            $rows = $this->db->select("SELECT option_id, option_name, option_value FROM {$table} WHERE option_id > ? ORDER BY option_id LIMIT " . self::BATCH, [$last]);
+            $rows = $this->db->select("SELECT option_id, option_name, option_value{$autoload} FROM {$table} WHERE option_id > ? ORDER BY option_id LIMIT " . self::BATCH, [$last]);
             if ($rows === []) {
                 return;
             }
@@ -225,9 +252,11 @@ final class DatabaseAuditor
                 $this->indicators->matchContent("db:{$table}/{$name}", $value, $this->report);
                 $hit = self::payload($value);
                 if ($hit !== null) {
-                    $this->report->add(new Finding('DB-OPTION-PAYLOAD', $hit[0], 'database', "Option contains {$hit[1]}", "db:{$table}/" . Util::clean($name, 100), null, $hit[2],
-                        'Stored payloads are missed by file-only scanners.'));
+                    $loaded = in_array(strtolower((string) ($row['autoload'] ?? '')), ['yes', 'on', 'auto', 'auto-on'], true);
+                    $this->report->add(new Finding('DB-OPTION-PAYLOAD', $hit[0], 'database', ($loaded ? 'Autoloaded option' : 'Option') . " contains {$hit[1]}", "db:{$table}/" . Util::clean($name, 100), null, $hit[2],
+                        'Stored payloads are missed by file-only scanners.' . ($loaded ? ' This option is loaded on every request.' : '')));
                 }
+                $this->storedScript("db:{$table}/" . Util::clean($name, 100), $value);
                 if (++$seen >= self::MAX_ROWS) {
                     $this->report->gap('Stopped reading options after ' . self::MAX_ROWS . ' rows.');
                     return;
@@ -277,6 +306,8 @@ final class DatabaseAuditor
                     "Created in the last {$this->recentDays} days. Confirm who added it."));
             }
         }
+
+        $this->admins = $admins;
 
         $orphans = $this->db->select(
             "SELECT m.user_id AS id, m.meta_value AS caps FROM {$meta} m LEFT JOIN {$users} u ON u.ID = m.user_id WHERE m.meta_key = ? AND u.ID IS NULL LIMIT 200",
@@ -329,12 +360,310 @@ final class DatabaseAuditor
                         $this->report->add(new Finding('DB-POST-PAYLOAD', $hit[0], 'database', "Post contains {$hit[1]}", $path, null, $hit[2],
                             'Confirm that the site owner added this content.'));
                     }
+                    $this->storedScript($path, $content);
                 }
                 if (++$seen >= self::MAX_ROWS) {
                     $this->report->gap('Stopped reading posts after ' . self::MAX_ROWS . ' candidate rows.');
                     return;
                 }
             }
+        }
+    }
+
+    /** A partial database copy should lose one check, not the rest of the audit. */
+    private function guarded(string $label, callable $check): void
+    {
+        try {
+            $check();
+        } catch (\Throwable $e) {
+            $this->report->gap("{$label} checks could not run: " . Util::clean($e->getMessage(), 120));
+        }
+    }
+
+    private function hasColumn(string $table, string $column): bool
+    {
+        try {
+            $this->db->select("SELECT {$column} FROM {$this->prefix}{$table} LIMIT 1");
+            return true;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    private function storedScript(string $path, string $value): void
+    {
+        if (stripos($value, '<script') === false) {
+            return;
+        }
+        foreach ($this->js->analyze($value) as $hit) {
+            $this->report->add(new Finding($hit['rule'], $hit['severity'], 'javascript', $hit['title'], $path, null, $hit['evidence'], $hit['why']));
+        }
+    }
+
+    /** Application passwords and login sessions let an attacker keep access after a password reset. */
+    private function accountAccess(bool $hasOptions): void
+    {
+        $meta = $this->prefix . 'usermeta';
+        $rows = $this->db->select("SELECT user_id AS id, meta_key AS name, meta_value AS value FROM {$meta} WHERE meta_key IN (?, ?) LIMIT " . self::MAX_ROWS, ['_application_passwords', 'session_tokens']);
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            $data = self::unserializeSafe((string) $row['value']);
+            if (!is_array($data)) {
+                continue;
+            }
+            if ($row['name'] === '_application_passwords') {
+                $this->applicationPasswords($id, $data);
+            } elseif (isset($this->admins[$id])) {
+                $this->adminSessions($id, $data);
+            }
+        }
+        if ($hasOptions) {
+            $this->adminEmails();
+        }
+    }
+
+    private function applicationPasswords(int $id, array $entries): void
+    {
+        $meta = $this->prefix . 'usermeta';
+        foreach (array_values($entries) as $index => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $created = (int) ($entry['created'] ?? 0);
+            $used = (int) ($entry['last_used'] ?? 0);
+            $evidence = Util::clean((string) ($entry['name'] ?? 'unnamed'), 60)
+                . ', created ' . ($created > 0 ? gmdate('Y-m-d', $created) : 'unknown')
+                . ', last used ' . ($used > 0 ? gmdate('Y-m-d', $used) : 'never')
+                . (empty($entry['last_ip']) ? '' : ' from ' . Util::clean((string) $entry['last_ip'], 45));
+            $admin = isset($this->admins[$id]);
+            $recent = $created > $this->now - $this->recentDays * 86400;
+            $rule = $admin && $recent ? 'DB-APP-PASSWORD-RECENT' : 'DB-APP-PASSWORD';
+            $severity = $admin ? ($recent ? 'high' : 'medium') : 'low';
+            $this->report->add(new Finding($rule, $severity, 'database', ($admin ? 'Admin account' : 'Account') . ' has an application password',
+                "db:{$meta}/user_id={$id}/application_password/{$index}", null, $evidence,
+                'These passwords keep working after the login password changes. Revoke any you do not recognize.'));
+        }
+    }
+
+    private function adminSessions(int $id, array $sessions): void
+    {
+        $meta = $this->prefix . 'usermeta';
+        $ips = [];
+        $active = 0;
+        foreach ($sessions as $session) {
+            if (!is_array($session) || (int) ($session['expiration'] ?? 0) <= $this->now) {
+                continue;
+            }
+            $active++;
+            if (!empty($session['ip'])) {
+                $ips[Util::clean((string) $session['ip'], 45)] = true;
+            }
+        }
+        if ($active === 0) {
+            return;
+        }
+        $many = count($ips) >= 3;
+        $this->report->add(new Finding($many ? 'DB-ADMIN-SESSIONS-MANY' : 'DB-ADMIN-SESSIONS', $many ? 'medium' : 'info', 'database',
+            $many ? 'Admin is logged in from several IP addresses' : 'Admin has active login sessions',
+            "db:{$meta}/user_id={$id}/session_tokens", null, Progress::plural($active, 'session') . ' from ' . implode(', ', array_slice(array_keys($ips), 0, 6)),
+            'Stolen sessions survive a password change until salts are rotated. Confirm these addresses.'));
+    }
+
+    private function adminEmails(): void
+    {
+        if ($this->admins === [] || !$this->hasColumn('users', 'user_email')) {
+            return;
+        }
+        $users = $this->prefix . 'users';
+        $expected = $this->report->siteHosts;
+        $owner = strtolower((string) substr((string) strrchr((string) $this->option('admin_email'), '@'), 1));
+        if ($owner !== '') {
+            $expected[] = $owner;
+        }
+        if ($expected === []) {
+            return;
+        }
+        foreach ($this->db->select("SELECT ID AS id, user_login AS login, user_email AS email FROM {$users} ORDER BY ID LIMIT " . self::MAX_ROWS) as $row) {
+            $id = (int) $row['id'];
+            if (!isset($this->admins[$id])) {
+                continue;
+            }
+            $domain = strtolower((string) substr((string) strrchr((string) $row['email'], '@'), 1));
+            $own = false;
+            foreach ($expected as $known) {
+                if ($domain === $known || substr($domain, -strlen('.' . $known)) === '.' . $known) {
+                    $own = true;
+                }
+            }
+            if ($domain !== '' && !$own) {
+                $this->report->add(new Finding('DB-ADMIN-EMAIL-DOMAIN', 'low', 'database', 'Admin email uses an outside domain', "db:{$users}/{$id}", null,
+                    Util::clean((string) $row['login'], 60) . ', ' . Util::clean($domain, 80), 'Agencies and personal addresses are common. Confirm this person should be an admin.'));
+            }
+        }
+    }
+
+    private function postmeta(): void
+    {
+        $table = $this->prefix . 'postmeta';
+        $needles = ['%<?php%', '%eval(%', '%base64_decode%', '%gzinflate%', '%document.write(unescape%', '%document.write(atob%', '%<iframe%'];
+        $where = implode(' OR ', array_fill(0, count($needles), 'meta_value LIKE ?'));
+        $last = 0;
+        $seen = 0;
+        while (true) {
+            $rows = $this->db->select("SELECT meta_id AS id, post_id AS post, meta_key AS name, meta_value AS value FROM {$table} WHERE meta_id > ? AND ({$where}) ORDER BY meta_id LIMIT " . self::BATCH, array_merge([$last], $needles));
+            if ($rows === []) {
+                return;
+            }
+            foreach ($rows as $row) {
+                $last = (int) $row['id'];
+                $this->progress->update(++$seen, null, 'post metadata');
+                $hit = self::payload((string) $row['value']);
+                // Page builders store ordinary scripts here, so only code-like payloads are reported.
+                if ($hit !== null && $hit[0] === 'high') {
+                    $this->report->add(new Finding('DB-POSTMETA-PAYLOAD', 'high', 'database', "Post metadata contains {$hit[1]}", "db:{$table}/{$last}", null,
+                        'post ' . (int) $row['post'] . ', ' . Util::clean((string) $row['name'], 50) . ': ' . $hit[2], 'Injected metadata is rendered by themes and is easy to miss.'));
+                }
+                if ($seen >= self::MAX_ROWS) {
+                    $this->report->gap('Stopped reading post metadata after ' . self::MAX_ROWS . ' candidate rows.');
+                    return;
+                }
+            }
+        }
+    }
+
+    private function comments(): void
+    {
+        $table = $this->prefix . 'comments';
+        $needles = ['%<script%', '%<iframe%', '%<?php%', '%base64_decode%', '%document.write(%'];
+        $where = implode(' OR ', array_fill(0, count($needles), 'comment_content LIKE ?'));
+        $last = 0;
+        $seen = 0;
+        while (true) {
+            $rows = $this->db->select("SELECT comment_ID AS id, comment_approved AS approved, comment_content AS content FROM {$table} WHERE comment_ID > ? AND comment_approved NOT IN ('spam', 'trash') AND ({$where}) ORDER BY comment_ID LIMIT " . self::BATCH, array_merge([$last], $needles));
+            if ($rows === []) {
+                return;
+            }
+            foreach ($rows as $row) {
+                $last = (int) $row['id'];
+                $this->progress->update(++$seen, null, 'comments');
+                $hit = self::payload((string) $row['content']);
+                if ($hit !== null) {
+                    $approved = (string) $row['approved'] === '1';
+                    $this->report->add(new Finding('DB-COMMENT-PAYLOAD', $approved ? $hit[0] : 'low', 'database', ($approved ? 'Approved' : 'Pending') . " comment contains {$hit[1]}", "db:{$table}/{$last}", null, $hit[2],
+                        'WordPress normally strips this markup from comments, so its presence is unusual.'));
+                }
+                if ($seen >= self::MAX_ROWS) {
+                    $this->report->gap('Stopped reading comments after ' . self::MAX_ROWS . ' candidate rows.');
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Published spam is reported per site, because one campaign can create thousands of posts. */
+    private function spamContent(bool $hasOptions): void
+    {
+        $table = $this->prefix . 'posts';
+        $this->spamTerms($table);
+        $this->hiddenLinks($table);
+        $language = $hasOptions ? strtolower((string) $this->option('WPLANG')) : '';
+        if (strpos($language, 'ja') !== 0 && stripos($this->site->locale, 'ja') !== 0) {
+            $this->japaneseTitles($table);
+        }
+    }
+
+    private function spamTerms(string $table): void
+    {
+        $where = [];
+        $params = [];
+        foreach (Util::SPAM_TERMS as $term) {
+            $where[] = 'post_title LIKE ? OR post_content LIKE ?';
+            $params[] = "%{$term}%";
+            $params[] = "%{$term}%";
+        }
+        $ids = [];
+        $terms = [];
+        $last = 0;
+        while (count($ids) < self::MAX_ROWS) {
+            $rows = $this->db->select("SELECT ID AS id, post_title AS title, post_content AS content FROM {$table} WHERE ID > ? AND post_status = 'publish' AND post_type <> 'revision' AND (" . implode(' OR ', $where) . ') ORDER BY ID LIMIT ' . self::BATCH, array_merge([$last], $params));
+            if ($rows === []) {
+                break;
+            }
+            foreach ($rows as $row) {
+                $last = (int) $row['id'];
+                $term = Util::spamTerm($row['title'] . ' ' . $row['content']);
+                if ($term !== null) {
+                    $ids[] = $last;
+                    $terms[$term] = true;
+                }
+            }
+        }
+        if ($ids !== []) {
+            $this->report->add(new Finding('DB-SPAM-CONTENT', count($ids) >= 3 ? 'high' : 'medium', 'database', 'Published content contains gambling or pharma spam', "db:{$table}", null,
+                Progress::plural(count($ids), 'post') . ' (' . implode(', ', array_keys($terms)) . '), e.g. IDs ' . implode(', ', array_slice($ids, 0, 8)),
+                'SEO spam injections publish content like this. Confirm it does not belong on the site.'));
+        }
+    }
+
+    private function hiddenLinks(string $table): void
+    {
+        $pattern = '/<(?:div|span|p)\b[^>]*style\s*=\s*["\'][^"\']*(?:display\s*:\s*none|visibility\s*:\s*hidden|text-indent\s*:\s*-\d{3,}|(?:left|top)\s*:\s*-\d{3,})[^"\']*["\'][^>]*>(?:(?!<\/(?:div|span|p)>).){0,400}?<a\s[^>]*href\s*=\s*["\']https?:\/\/([^\/"\']+)/is';
+        $ids = [];
+        $last = 0;
+        $read = 0;
+        while ($read < self::MAX_ROWS) {
+            $rows = $this->db->select("SELECT ID AS id, post_content AS content FROM {$table} WHERE ID > ? AND post_status = 'publish' AND post_type <> 'revision' AND post_content LIKE '%<a %' AND (post_content LIKE '%display:%none%' OR post_content LIKE '%visibility:%hidden%' OR post_content LIKE '%text-indent:%-%' OR post_content LIKE '%left:%-%' OR post_content LIKE '%top:%-%') ORDER BY ID LIMIT " . self::BATCH, [$last]);
+            if ($rows === []) {
+                break;
+            }
+            foreach ($rows as $row) {
+                $last = (int) $row['id'];
+                $read++;
+                if (preg_match($pattern, (string) $row['content'], $m) && !$this->isOwnHost(strtolower($m[1]))) {
+                    $ids[] = $last;
+                }
+            }
+        }
+        if ($ids !== []) {
+            $this->report->add(new Finding('DB-HIDDEN-LINKS', 'medium', 'database', 'Posts contain links hidden with CSS', "db:{$table}", null,
+                Progress::plural(count($ids), 'post') . ', e.g. IDs ' . implode(', ', array_slice($ids, 0, 8)),
+                'Hidden links are a common way to sell search ranking from hacked sites.'));
+        }
+    }
+
+    private function isOwnHost(string $host): bool
+    {
+        $host = ConfigAuditor::host($host);
+        foreach ($this->report->siteHosts as $known) {
+            if ($host === $known || substr($host, -strlen('.' . $known)) === '.' . $known) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function japaneseTitles(string $table): void
+    {
+        $ids = [];
+        $last = 0;
+        $read = 0;
+        while ($read < self::MAX_ROWS) {
+            $rows = $this->db->select("SELECT ID AS id, post_title AS title FROM {$table} WHERE ID > ? AND post_status = 'publish' AND post_type <> 'revision' ORDER BY ID LIMIT " . self::BATCH, [$last]);
+            if ($rows === []) {
+                break;
+            }
+            foreach ($rows as $row) {
+                $last = (int) $row['id'];
+                $read++;
+                if (preg_match('/[\x{3040}-\x{30FF}]{4,}/u', (string) $row['title'])) {
+                    $ids[] = $last;
+                }
+            }
+        }
+        if ($ids !== []) {
+            $this->report->add(new Finding('DB-SPAM-JAPANESE', count($ids) >= 3 ? 'high' : 'medium', 'database', 'Japanese post titles on a non-Japanese site', "db:{$table}", null,
+                Progress::plural(count($ids), 'post') . ', e.g. IDs ' . implode(', ', array_slice($ids, 0, 8)),
+                'This is the signature of the Japanese keyword hack.'));
         }
     }
 

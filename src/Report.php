@@ -13,12 +13,20 @@ final class Report
         'files' => 0,
         'verified' => 0,
         'analyzed' => 0,
+        'js_analyzed' => 0,
         'skipped_large' => 0,
         'unreadable' => 0,
         'unverified_components' => [],
+        'reference_unavailable' => [],
         'database' => 'not scanned',
+        'vulnerabilities' => 'not checked',
     ];
     public $site = [];
+    /** @var array<int,array{path:string,changed:string,modified:string,severity:?string}> */
+    public $timeline = [];
+    public $since = null;
+    /** @var string[] Hosts this site is known to use, for spotting foreign URLs. */
+    public $siteHosts = [];
 
     public function add(Finding $finding): void
     {
@@ -32,6 +40,7 @@ final class Report
 
     public function gap(string $reason): void
     {
+        $reason = Util::clean($reason, 500);
         if (!in_array($reason, $this->gaps, true)) {
             $this->gaps[] = $reason;
         }
@@ -86,6 +95,8 @@ final class Report
             'gaps' => $this->gaps,
             'stats' => $this->stats,
             'counts' => $this->counts(),
+            'since' => $this->since,
+            'timeline' => $this->timeline,
             'findings' => array_map(function (Finding $f) {
                 return $f->toArray();
             }, $this->findings($minSeverity)),

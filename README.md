@@ -34,10 +34,12 @@ Keep the tool and its reports outside the site. wptriage refuses to write a repo
 | Layer | Examples |
 | --- | --- |
 | Integrity | Modified, missing, or extra core files. Plugins via official checksums. Themes via official release zips. |
-| Unverified code | PHP in uploads, double extensions, hidden files, MU-plugins, drop-ins, PHP in asset folders, PHP inside media files. |
-| Server config | `.htaccess` handlers that run images as PHP, `auto_prepend_file`, rules targeting search engines. |
-| Behavior | Request data reaching `eval`, commands, includes, or callbacks. Obfuscated function names. Plugin hiding. Admin creation. Remote content served as JavaScript. |
-| Database | Privileged and recent accounts, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, cron, and snippets. |
+| Unverified code | PHP in uploads, double extensions, hidden files, MU-plugins, drop-ins, PHP in asset folders, image/PHP polyglots, core-name typosquats, quarantined files. |
+| Server config | `.htaccess` handlers that run images as PHP, `DirectoryIndex` hijacks, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rogue sitemaps and `robots.txt`. |
+| Behavior | Request data reaching `eval`, commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, stream-wrapper loaders, and obfuscation. |
+| JavaScript | Card skimmers, miners, and hidden loaders or redirects in unverified files and stored content. |
+| Database | Privileged and recent accounts, application passwords, active sessions, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, metadata, comments, cron, and snippets, plus spam content and hidden links. |
+| Known vulnerabilities | Installed core, plugin, and theme versions matched locally against the Wordfence Intelligence feed. Optional. |
 | Indicators | Updatable campaign rules in `rules/indicators.json`, each with a public source. |
 
 Files proven identical to an official release skip behavior analysis, which removes most false positives.
@@ -54,6 +56,8 @@ wptriage scan <path> [options]
 --no-db                Skip the database audit
 --allow-remote-db      Allow a non-local DB_HOST from wp-config.php
 --db-sqlite=<file>     Audit a SQLite copy of the WordPress tables
+--since=<YYYY-MM-DD>   List unverified code changed on or after this date
+--no-vulns             Skip the known-vulnerability check
 --offline              Use cached reference data only
 --cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
 --no-color             Disable terminal colors
@@ -62,6 +66,13 @@ wptriage scan <path> [options]
 ```
 
 In a terminal, scan status updates live on stderr. When stderr is redirected, wptriage stays silent unless you pass `--progress`, which prints plain log lines. The report on stdout is never affected.
+
+To find the likely entry point, set a free [Wordfence Intelligence](https://www.wordfence.com/threat-intel/) API key. The feed is downloaded and matched locally, so nothing about your site is sent. Vulnerable versions are reported as possible entry points, never as proof of compromise.
+
+```bash
+export WORDFENCE_API_KEY=your_key
+php bin/wptriage scan /var/www/example --since=2026-11-01
+```
 
 | Exit code | Meaning |
 | --- | --- |
@@ -86,12 +97,14 @@ In a terminal, scan status updates live on stderr. When stderr is redirected, wp
 - Determined attackers can write code that static analysis will not catch.
 - Core checksums from WordPress.org are MD5.
 - Multisite audits cover only the main site tables.
-- JavaScript files are not analyzed yet.
+- JavaScript analysis looks for specific high-signal patterns and does not execute or deobfuscate code.
+- File dates can be forged, and copied or restored sites may show the copy date.
 
 ## Development
 
 ```bash
 php tests/run.php
+php tests/clean-site.php /path/to/unmodified/wordpress
 ```
 
 Test samples are inert strings that are parsed but never executed. Please do not submit live malware samples.

@@ -9,10 +9,10 @@ final class Progress
     const LIVE = 'live';
     const PLAIN = 'plain';
 
-    const STAGES = 5;
+    const STAGES = 6;
     const LIVE_INTERVAL = 0.1;
     const PLAIN_INTERVAL = 10.0;
-    const LABEL_WIDTH = 20;
+    const LABEL_WIDTH = 21;
     const BAR_WIDTH = 20;
     const DETAIL_WIDTH = 60;
     const SPINNER = ['|', '/', '-', '\\'];

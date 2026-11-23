@@ -6,6 +6,9 @@ final class Renderer
 {
     const COLORS = ['critical' => '1;97;41', 'high' => '1;31', 'medium' => '33', 'low' => '36', 'info' => '2'];
 
+    const TIMELINE_FLAGGED = 15;
+    const TIMELINE_SINCE = 50;
+
     private $color;
 
     public function __construct(bool $color)
@@ -19,7 +22,7 @@ final class Renderer
         $stats = $report->stats;
         $out = [];
         $out[] = $this->paint('1', 'wptriage ' . Cli::VERSION) . '  ' . Util::clean((string) $site['root'], 200);
-        $out[] = "WordPress {$site['wordpress']} ({$site['locale']}), {$site['plugins']} plugins, {$site['themes']} themes";
+        $out[] = 'WordPress ' . Util::clean((string) $site['wordpress'], 40) . ' (' . Util::clean((string) $site['locale'], 20) . "), {$site['plugins']} plugins, {$site['themes']} themes";
         $out[] = '';
 
         $current = null;
@@ -42,12 +45,18 @@ final class Renderer
             $out[] = '';
         }
 
+        $this->timeline($report, $out);
+
         $counts = $report->counts();
         $out[] = sprintf('Findings: %d critical, %d high, %d medium, %d low, %d info', $counts['critical'], $counts['high'], $counts['medium'], $counts['low'], $counts['info']);
-        $out[] = sprintf('Coverage: %d files, %d proven identical to official releases, %d code files analyzed, database %s',
-            $stats['files'], $stats['verified'], $stats['analyzed'], $stats['database']);
+        $out[] = sprintf('Coverage: %d files, %d proven identical to official releases, %d code and %d JavaScript files analyzed, database %s',
+            $stats['files'], $stats['verified'], $stats['analyzed'], $stats['js_analyzed'], $stats['database']);
+        $out[] = 'Known vulnerabilities: ' . $stats['vulnerabilities'];
         if ($stats['unverified_components'] !== []) {
-            $out[] = 'No official reference: ' . Util::clean(implode(', ', $stats['unverified_components']), 400);
+            $out[] = 'No public reference (premium or custom, behavior-checked only): ' . Util::clean(implode(', ', $stats['unverified_components']), 4000);
+        }
+        if ($stats['reference_unavailable'] !== []) {
+            $out[] = 'Reference download failed: ' . Util::clean(implode(', ', $stats['reference_unavailable']), 4000);
         }
         foreach ($report->gaps as $gap) {
             $out[] = $this->paint('33', 'Incomplete: ') . $gap;
@@ -55,6 +64,23 @@ final class Renderer
         $out[] = '';
         $out[] = $this->paint('1', $this->verdict($report));
         return implode("\n", $out) . "\n";
+    }
+
+    private function timeline(Report $report, array &$out): void
+    {
+        if ($report->timeline === []) {
+            return;
+        }
+        $limit = $report->since === null ? self::TIMELINE_FLAGGED : self::TIMELINE_SINCE;
+        $out[] = $this->paint('1', $report->since === null ? 'Most recently changed flagged files' : "Files changed since {$report->since}");
+        foreach (array_slice($report->timeline, 0, $limit) as $entry) {
+            $out[] = sprintf('  %s  %-8s  %s', $entry['changed'], $entry['severity'] ?? '-', Util::clean($entry['path'], 200));
+        }
+        if (count($report->timeline) > $limit) {
+            $out[] = '  ... and ' . (count($report->timeline) - $limit) . ' more in the JSON report';
+        }
+        $out[] = '  Dates can be forged, and a restored or copied site may show the copy date.';
+        $out[] = '';
     }
 
     public function json(Report $report, string $minSeverity): string

@@ -21,12 +21,17 @@ Options:
   --no-db                Skip the database audit
   --allow-remote-db      Allow connecting to a non-local DB_HOST from wp-config.php
   --db-sqlite=<file>     Audit a SQLite copy of the WordPress tables instead of MySQL
+  --since=<YYYY-MM-DD>   List unverified code changed on or after this date
+  --no-vulns             Skip the known-vulnerability check
   --offline              Use cached reference data only
   --cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
   --no-color             Disable terminal colors
   --progress             Print status to stderr even when it is not a terminal
   --no-progress          Do not print scan status
   -h, --help             Show this help
+
+Environment:
+  WORDFENCE_API_KEY      Free Wordfence Intelligence key for the known-vulnerability check
 
 Exit codes:
   0  No findings at the fail-on level, and the scan was complete
@@ -36,8 +41,8 @@ Exit codes:
 
 TXT;
 
-    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-color', 'progress', 'no-progress', 'help', 'version'];
-    const VALUES = ['format', 'output', 'min-severity', 'fail-on', 'db-sqlite', 'cache-dir'];
+    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-vulns', 'no-color', 'progress', 'no-progress', 'help', 'version'];
+    const VALUES = ['format', 'output', 'min-severity', 'fail-on', 'db-sqlite', 'cache-dir', 'since'];
 
     public function run(array $argv): int
     {
@@ -76,6 +81,8 @@ TXT;
             }
         }
 
+        $since = isset($options['since']) ? self::parseDate($options['since']) : null;
+
         $site = Site::detect($positional[1]);
         $output = $options['output'] ?? null;
         if ($output !== null) {
@@ -94,7 +101,9 @@ TXT;
             DIRECTORY_SEPARATOR === '\\'
         ));
         try {
-            $report = (new Scanner($client, $indicators, $progress))->scan($site, $this->connector($site, $options));
+            $key = getenv('WORDFENCE_API_KEY');
+            $feed = isset($options['no-vulns']) ? null : new VulnerabilityFeed($cache, $key === false ? null : $key, isset($options['offline']));
+            $report = (new Scanner($client, $indicators, $progress, $feed, $since))->scan($site, $this->connector($site, $options));
         } finally {
             $progress->stop();
         }
@@ -113,6 +122,15 @@ TXT;
             echo $body;
         }
         return $report->exitCode($failOn);
+    }
+
+    private static function parseDate(string $value): int
+    {
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('UTC'));
+        if ($date === false || $date->format('Y-m-d') !== $value) {
+            throw new \InvalidArgumentException('--since must be a date in YYYY-MM-DD format');
+        }
+        return $date->getTimestamp();
     }
 
     private function connector(Site $site, array $options): ?callable

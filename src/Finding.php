@@ -28,11 +28,11 @@ final class Finding
         $this->rule = $rule;
         $this->severity = $severity;
         $this->category = $category;
-        $this->title = $title;
+        $this->title = Util::clean($title, 240);
         $this->path = $path;
         $this->line = $line;
         $this->evidence = $evidence === null ? null : Util::clean($evidence);
-        $this->why = $why;
+        $this->why = Util::clean($why, 500);
     }
 
     public function rank(): int

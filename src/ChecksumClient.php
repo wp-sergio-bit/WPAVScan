@@ -10,9 +10,11 @@ class ChecksumClient
     const ERROR = 'error';
     const MAX_DOWNLOAD = 104857600;
     const MISS_TTL = 86400;
+    const ATTEMPTS = 3;
 
     private $cacheDir;
     private $offline;
+    private $lastError = null;
 
     public function __construct(string $cacheDir, bool $offline = false)
     {
@@ -21,6 +23,12 @@ class ChecksumClient
         if (!is_dir($this->cacheDir)) {
             @mkdir($this->cacheDir, 0700, true);
         }
+    }
+
+    /** Why the most recent download failed, in words a person can act on. */
+    public function lastError(): ?string
+    {
+        return $this->lastError;
     }
 
     /** @return array{status:string,files?:array<string,array{md5?:string[],sha256?:string[]}>} */
@@ -81,6 +89,7 @@ class ChecksumClient
             return ['status' => self::MISSING];
         }
         if (!class_exists('ZipArchive')) {
+            $this->lastError = 'the PHP zip extension is not available';
             return ['status' => self::ERROR];
         }
         $url = 'https://downloads.wordpress.org/theme/' . rawurlencode($slug) . '.' . rawurlencode($version) . '.zip';
@@ -90,6 +99,7 @@ class ChecksumClient
         }
         $zip = new \ZipArchive();
         if ($zip->open($got['file']) !== true) {
+            $this->lastError = 'a cached theme package could not be opened';
             return ['status' => self::ERROR];
         }
         $prefix = $slug . '/';
@@ -119,10 +129,23 @@ class ChecksumClient
             return ['status' => self::MISSING];
         }
         if ($this->offline) {
+            $this->lastError = '--offline is set and this data is not cached';
+            return ['status' => self::ERROR];
+        }
+        if (!is_dir($this->cacheDir) || !is_writable($this->cacheDir)) {
+            $this->lastError = "the cache directory {$this->cacheDir} is not writable";
             return ['status' => self::ERROR];
         }
         $tmp = $key . '.' . bin2hex(random_bytes(6)) . '.tmp';
-        $code = $this->download($url, $tmp);
+        for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
+            $code = $this->download($url, $tmp);
+            if ($code !== 0 && $code !== 429 && $code < 500) {
+                break;
+            }
+            if ($attempt < self::ATTEMPTS) {
+                usleep(400000 * $attempt);
+            }
+        }
         if ($code === 200 && is_file($tmp) && filesize($tmp) > 0) {
             rename($tmp, $key);
             return ['status' => self::OK, 'file' => $key];
@@ -132,6 +155,9 @@ class ChecksumClient
             @touch($miss);
             return ['status' => self::MISSING];
         }
+        if ($code !== 0) {
+            $this->lastError = "WordPress.org returned HTTP {$code}";
+        }
         return ['status' => self::ERROR];
     }
 
@@ -139,10 +165,12 @@ class ChecksumClient
     protected function download(string $url, string $dest): int
     {
         if (!function_exists('curl_init')) {
+            $this->lastError = 'the PHP curl extension is not available';
             return 0;
         }
         $out = @fopen($dest, 'wb');
         if ($out === false) {
+            $this->lastError = "the cache directory {$this->cacheDir} is not writable";
             return 0;
         }
         $curl = curl_init($url);
@@ -162,6 +190,9 @@ class ChecksumClient
         ]);
         $ok = curl_exec($curl);
         $code = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+        if (!$ok) {
+            $this->lastError = Util::clean(curl_error($curl), 160);
+        }
         fclose($out);
         return $ok ? $code : 0;
     }

@@ -17,12 +17,25 @@ final class BehaviorAnalyzer
     const PASSTHROUGH = ['trim' => 1, 'ltrim' => 1, 'rtrim' => 1, 'stripslashes' => 1, 'wp_unslash' => 1, 'urldecode' => 1, 'strtolower' => 1, 'strtoupper' => 1, 'sprintf' => 1, 'implode' => 1, 'join' => 1, 'substr' => 1, 'str_replace' => 1, 'array_values' => 1, 'current' => 1, 'reset' => 1, 'end' => 1];
     const COMMANDS = ['system' => 1, 'exec' => 1, 'shell_exec' => 1, 'passthru' => 1, 'popen' => 1, 'proc_open' => 1, 'pcntl_exec' => 1];
     const CALLBACKS = ['call_user_func' => 0, 'call_user_func_array' => 0, 'array_map' => 0, 'array_filter' => 1, 'array_walk' => 1, 'usort' => 1, 'uasort' => 1, 'uksort' => 1, 'preg_replace_callback' => 1, 'register_shutdown_function' => 0, 'register_tick_function' => 0];
+    const HARMLESS_CODECS = ['gzinflate' => 1, 'gzdeflate' => 1, 'gzencode' => 1, 'gzdecode' => 1, 'gzcompress' => 1, 'gzuncompress' => 1, 'base64_encode' => 1, 'base64_decode' => 1];
     const DANGEROUS = ['system' => 1, 'exec' => 1, 'shell_exec' => 1, 'passthru' => 1, 'popen' => 1, 'proc_open' => 1, 'pcntl_exec' => 1, 'assert' => 1, 'create_function' => 1];
+
+    const AUTH_CHECKS = ['wp_authenticate' => 1, 'wp_signon' => 1, 'wp_check_password' => 1, 'password_verify' => 1, 'hash_equals' => 1, 'wp_verify_nonce' => 1, 'check_ajax_referer' => 1, 'check_admin_referer' => 1, 'current_user_can' => 1];
+    const OPEN_ROUTE_SINKS = ['wp_insert_user' => 1, 'wp_create_user' => 1, 'wp_update_user' => 1, 'wp_set_auth_cookie' => 1, 'add_role' => 1, 'activate_plugin' => 1, 'activate_plugins' => 1, 'file_put_contents' => 1, 'move_uploaded_file' => 1, 'unserialize' => 1, 'system' => 1, 'exec' => 1, 'shell_exec' => 1, 'passthru' => 1, 'popen' => 1, 'proc_open' => 1, 'assert' => 1];
+    const EXFIL = ['wp_remote_post' => 1, 'wp_remote_get' => 1, 'wp_remote_request' => 1, 'wp_safe_remote_post' => 1, 'curl_setopt' => 1, 'curl_setopt_array' => 1, 'mail' => 1, 'wp_mail' => 1, 'file_put_contents' => 1, 'fwrite' => 1, 'fputs' => 1, 'error_log' => 1];
+    const SYSTEM_WRITERS = ['file_put_contents' => 1, 'fopen' => 1, 'copy' => 1, 'rename' => 1, 'symlink' => 1];
+    const CRAWLERS = '/googlebot|bingbot|yandexbot|baiduspider|slurp|duckduckbot|facebookexternalhit/i';
+    const LOADER_WRAPPERS = '#(?:phar|zip|data|expect|compress\.zlib|compress\.bzip2)://|php://(?:filter|input)#i';
+    const MEDIA_PATH = '/\.(?:jpe?g|png|gif|webp|ico|bmp|svg|pdf|zip|mp3|mp4|txt|log|dat|bin)$/i';
+    const SYSTEM_PERSISTENCE = '#authorized_keys|/etc/cron|\.bashrc|\.bash_profile#i';
+    const MIN_GOTOS = 5;
 
     private $t = [];
     private $n = 0;
     private $lines = [];
     private $hits = [];
+    private $liveStrings = [];
+    private $functions = null;
 
     /** @return array<int,array{rule:string,severity:string,line:int,title:string,why:string,evidence:string}> */
     public function analyze(string $code): array
@@ -32,6 +45,8 @@ final class BehaviorAnalyzer
         }
         $this->lines = preg_split('/\R/', $code);
         $this->hits = [];
+        $this->liveStrings = [];
+        $this->functions = null;
         $this->tokenize($code);
 
         $taint = [];
@@ -52,9 +67,13 @@ final class BehaviorAnalyzer
                 if (strtolower($value) === 'administrator') {
                     $scope['adminLiteral'] = true;
                 }
+                if (preg_match(self::CRAWLERS, $value)) {
+                    $scope['crawler'] = true;
+                }
             }
             if (($id === T_ECHO || $id === T_PRINT) && isset($this->classify($i + 1, $this->statementEnd($i + 1), $taint)['remote'])) {
                 $scope['remoteEcho'] = true;
+                $this->noteCloakAction($scope, $line);
             }
             if ($id === T_FUNCTION) {
                 $next = $this->t[$i + 1] ?? null;
@@ -66,6 +85,7 @@ final class BehaviorAnalyzer
                     $scope = self::freshScope();
                     $taint = [];
                     $strings = [];
+                    $this->liveStrings = [];
                 }
             }
             if ($id === T_FOREACH && $this->text($i + 1) === '(') {
@@ -89,12 +109,19 @@ final class BehaviorAnalyzer
                 if (isset(self::SOURCES[$text])) {
                     $scope['source'] = true;
                 }
+                if ($text === '$_SERVER' && $this->text($i + 1) === '[' && ($this->t[$i + 2][0] ?? 0) === T_CONSTANT_ENCAPSED_STRING
+                    && $this->unquote($this->t[$i + 2][1]) === 'HTTP_USER_AGENT') {
+                    $scope['userAgent'] = true;
+                }
                 $next = $this->text($i + 1);
                 $prev = $this->t[$i - 1][0] ?? 0;
                 $member = $this->isMemberToken($prev);
                 if (($next === '=' || $next === '.=') && !$member) {
                     $end = $this->statementEnd($i + 2);
                     $flow = $this->classify($i + 2, $end, $taint);
+                    if ($this->readsPassword($i + 2, $end, $scope['pwdVars'])) {
+                        $scope['pwdVars'][$text] = true;
+                    }
                     if ($next === '.=') {
                         $taint[$text] = array_merge($taint[$text] ?? [], $flow);
                         unset($strings[$text]);
@@ -111,6 +138,7 @@ final class BehaviorAnalyzer
                             $strings[$text] = $fold;
                         }
                     }
+                    $this->liveStrings = $strings;
                 }
                 $this->dynamicCall($i, $taint, $strings, $member || $prev === T_NEW);
             }
@@ -118,7 +146,10 @@ final class BehaviorAnalyzer
             if ($id === T_EVAL && $this->text($i + 1) === '(') {
                 $this->evalSink($i, $taint);
             } elseif (in_array($id, [T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE], true)) {
-                $flow = $this->classify($i + 1, $this->statementEnd($i + 1), $taint);
+                $includeEnd = $this->statementEnd($i + 1);
+                $flow = $this->classify($i + 1, $includeEnd, $taint);
+                $this->noteCloakAction($scope, $line);
+                $this->loaderPath($i + 1, $includeEnd, $line);
                 if (isset($flow['decoded']) || isset($flow['remote'])) {
                     $this->hit('BEH-INCLUDE-PAYLOAD', 'critical', $line, 'Decoded or remote data is included as code', 'Include paths built from decoded or downloaded data can load a hidden payload.');
                 } elseif (isset($flow['request'])) {
@@ -152,9 +183,13 @@ final class BehaviorAnalyzer
             $open = $i + 1;
             $close = $this->closeOf($open);
             $args = $this->splitArgs($open, $close);
+            $this->backdoorCall($name, $args, $open, $close, $line, $taint, $scope);
 
             if (isset(self::COMMANDS[$name])) {
-                $this->commandFlow($this->classify($open + 1, $close - 1, $taint), $line, $this->hasVariable($open + 1, $close - 1));
+                // Only the first argument is the command. exec() fills later ones with its output.
+                if (isset($args[0])) {
+                    $this->commandFlow($this->classify($args[0][0], $args[0][1], $taint), $line, $this->hasVariable($args[0][0], $args[0][1]));
+                }
             } elseif ($name === 'assert' || $name === 'create_function') {
                 $flow = $this->classify($open + 1, $close - 1, $taint);
                 if ($flow !== []) {
@@ -194,11 +229,16 @@ final class BehaviorAnalyzer
                     }
                 } elseif ($hook === 'pre_user_query' || $hook === 'views_users') {
                     $userHideLine = $line;
+                } elseif (strpos($hook, 'wp_ajax_nopriv_') === 0 && isset($args[1])) {
+                    $this->openEndpoint('BEH-OPEN-AJAX', 'Unauthenticated AJAX action reaches a sensitive function', $args[1][0], $args[1][1], $line);
                 }
             } elseif ($name === 'header' && isset($args[0])) {
                 $value = $this->t[$args[0][0]][1];
                 if (preg_match('#content-type:\s*(application|text)/(x-)?javascript#i', $value)) {
                     $scope['jsHeader'] = $scope['jsHeader'] ?? $line;
+                }
+                if (stripos($value, 'location:') !== false) {
+                    $this->noteCloakAction($scope, $line);
                 }
             }
             if (($name === 'wp_create_user' || $name === 'wp_insert_user') && $scope['adminLine'] === null) {
@@ -213,7 +253,8 @@ final class BehaviorAnalyzer
 
     private static function freshScope(): array
     {
-        return ['source' => false, 'adminLine' => null, 'adminLiteral' => false, 'jsHeader' => null, 'remoteEcho' => false];
+        return ['source' => false, 'adminLine' => null, 'adminLiteral' => false, 'jsHeader' => null, 'remoteEcho' => false,
+            'userAgent' => false, 'crawler' => false, 'cloakLine' => null, 'authCookie' => null, 'fixedLogin' => false, 'authCheck' => false, 'pwdVars' => []];
     }
 
     /** Checks signals that only count when they occur together in one function. */
@@ -225,6 +266,261 @@ final class BehaviorAnalyzer
         if ($scope['adminLine'] !== null && $scope['adminLiteral'] && $scope['source']) {
             $this->hit('BEH-CREATE-ADMIN', 'high', $scope['adminLine'], 'Request-driven code can create an administrator', 'Backdoors use this to restore access after cleanup.');
         }
+        if ($scope['cloakLine'] !== null) {
+            $this->hit('BEH-CLOAKING', 'critical', $scope['cloakLine'], 'Code serves different content to search engines', 'Cloaking routers show spam to crawlers while visitors see a normal site.', 'medium');
+        }
+        if ($scope['authCookie'] !== null) {
+            $admin = ($scope['adminLiteral'] || $scope['fixedLogin']) && !$scope['authCheck'];
+            $component = $admin ? 'high' : ($scope['source'] && !$scope['authCheck'] ? 'medium' : 'low');
+            $this->hit('BEH-AUTO-LOGIN', 'critical', $scope['authCookie'], 'Code logs a visitor in without a password', 'Tiny auto-login files give attackers admin access. Login and membership plugins also use this call, so check its location.', $component);
+        }
+    }
+
+    private function noteCloakAction(array &$scope, int $line): void
+    {
+        if ($scope['userAgent'] && $scope['crawler'] && $scope['cloakLine'] === null) {
+            $scope['cloakLine'] = $line;
+        }
+    }
+
+    /** Backdoor patterns that depend on a single function call and its arguments. */
+    private function backdoorCall(string $name, array $args, int $open, int $close, int $line, array $taint, array &$scope): void
+    {
+        if (isset(self::AUTH_CHECKS[$name])) {
+            $scope['authCheck'] = true;
+        }
+        if ($name === 'wp_set_auth_cookie') {
+            $scope['authCookie'] = $scope['authCookie'] ?? $line;
+            if (isset($args[0]) && $args[0][0] === $args[0][1] && $this->t[$args[0][0]][0] === T_LNUMBER) {
+                $scope['fixedLogin'] = true;
+            }
+        } elseif (($name === 'unserialize' || $name === 'maybe_unserialize') && isset($args[0])) {
+            $safe = isset($args[1]) && preg_match('/allowed_classes[\'"]\s*=>\s*false/i', $this->sourceText($args[1][0], $args[1][1]));
+            if (!$safe && isset($this->classify($args[0][0], $args[0][1], $taint)['request'])) {
+                $this->hit('BEH-OBJECT-INJECTION', 'high', $line, 'Request data reaches unserialize()', 'Crafted serialized objects can lead to code execution.', 'medium');
+            }
+        } elseif (($name === 'mail' || $name === 'wp_mail') && count($args) >= 3) {
+            $to = $this->classify($args[0][0], $args[0][1], $taint);
+            $body = $this->classify($args[1][0], $args[2][1], $taint);
+            if (isset($to['request'], $body['request'])) {
+                $this->hit('BEH-MAILER', 'high', $line, 'Request data controls both the recipient and the message', 'This turns the site into an open mail relay for spam or phishing.', 'low');
+            }
+        } elseif ($name === 'register_rest_route') {
+            $this->restRoute($open, $close, $line);
+        } elseif ($name === 'load_template' && isset($args[0])) {
+            $this->loaderPath($args[0][0], $args[0][1], $line);
+        }
+        if (in_array($name, ['file_get_contents', 'fopen', 'readfile'], true) && isset($args[0])) {
+            $path = $this->literalText($args[0][0], $args[0][1]);
+            if (preg_match('#(?:phar|compress\.zlib|compress\.bzip2)://#i', $path) && preg_match(self::MEDIA_PATH, $path)) {
+                $this->hit('BEH-STREAM-LOADER', 'high', $line, 'Compressed data is read from a media file', 'Payloads are hidden in images and unpacked through stream wrappers.', 'medium');
+            }
+        }
+        if ((isset(self::SYSTEM_WRITERS[$name]) || isset(self::COMMANDS[$name])) && $args !== []) {
+            $text = $this->literalText($open + 1, $close - 1);
+            if (preg_match(self::SYSTEM_PERSISTENCE, $text) || (isset(self::COMMANDS[$name]) && preg_match('/\bcrontab\b/i', $text))) {
+                $this->hit('BEH-SYSTEM-PERSISTENCE', 'critical', $line, 'Code changes SSH keys, cron, or shell startup files', 'This keeps attacker access even after the site is cleaned.', 'high');
+            }
+        }
+        if (isset(self::EXFIL[$name]) && $this->readsPassword($open + 1, $close - 1, $scope['pwdVars'])) {
+            $this->hit('BEH-CREDENTIAL-THEFT', 'critical', $line, 'Login passwords are sent or stored', 'Malware captures admin passwords at login and sends them to the attacker.', 'medium');
+        }
+    }
+
+    private function readsPassword(int $start, int $end, array $vars): bool
+    {
+        for ($k = $start; $k <= $end && $k < $this->n; $k++) {
+            if ($this->t[$k][0] !== T_VARIABLE) {
+                continue;
+            }
+            $text = $this->t[$k][1];
+            if (isset($vars[$text])) {
+                return true;
+            }
+            if (($text === '$_POST' || $text === '$_REQUEST') && $this->text($k + 1) === '['
+                && ($this->t[$k + 2][0] ?? 0) === T_CONSTANT_ENCAPSED_STRING && $this->unquote($this->t[$k + 2][1]) === 'pwd') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function loaderPath(int $start, int $end, int $line): void
+    {
+        $path = $this->literalText($start, $end);
+        if (preg_match(self::LOADER_WRAPPERS, $path)) {
+            $this->hit('BEH-STREAM-LOADER', 'critical', $line, 'Code is loaded through a PHP stream wrapper', 'Wrappers can run a payload hidden in an image or encoded data.', 'high');
+        } elseif (preg_match(self::MEDIA_PATH, trim($path))) {
+            $this->hit('BEH-INCLUDE-MEDIA', 'high', $line, 'A media or data file is included as PHP', 'Payloads are often stored in files that do not look like code.', 'medium');
+        }
+    }
+
+    /** Joins the literal strings in a range, including variables holding a known string. */
+    private function literalText(int $start, int $end): string
+    {
+        $out = '';
+        for ($k = $start; $k <= $end && $k < $this->n; $k++) {
+            [$id, $text] = $this->t[$k];
+            if ($id === T_CONSTANT_ENCAPSED_STRING) {
+                $out .= $this->unquote($text);
+            } elseif ($id === T_ENCAPSED_AND_WHITESPACE) {
+                $out .= $text;
+            } elseif ($id === T_VARIABLE && isset($this->liveStrings[$text])) {
+                $out .= $this->liveStrings[$text];
+            }
+        }
+        return $out;
+    }
+
+    private function sourceText(int $start, int $end): string
+    {
+        $out = '';
+        for ($k = $start; $k <= $end && $k < $this->n; $k++) {
+            $out .= $this->t[$k][1];
+        }
+        return $out;
+    }
+
+    private function restRoute(int $open, int $close, int $line): void
+    {
+        for ($k = $open + 1; $k < $close; $k++) {
+            if ($this->t[$k][0] !== T_CONSTANT_ENCAPSED_STRING || $this->unquote($this->t[$k][1]) !== 'permission_callback'
+                || ($this->t[$k + 1][0] ?? 0) !== T_DOUBLE_ARROW || ($this->t[$k + 2][0] ?? 0) !== T_CONSTANT_ENCAPSED_STRING
+                || $this->unquote($this->t[$k + 2][1]) !== '__return_true') {
+                continue;
+            }
+            $array = $this->enclosingArray($k, $open);
+            $arrayEnd = $this->closeOf($array);
+            $depth = 0;
+            for ($c = $array + 1; $c < $arrayEnd; $c++) {
+                $text = $this->t[$c][0] === 0 ? $this->t[$c][1] : null;
+                if ($text === '(' || $text === '[') {
+                    $depth++;
+                } elseif ($text === ')' || $text === ']') {
+                    $depth--;
+                } elseif ($depth === 0 && $this->t[$c][0] === T_CONSTANT_ENCAPSED_STRING && $this->unquote($this->t[$c][1]) === 'callback'
+                    && ($this->t[$c + 1][0] ?? 0) === T_DOUBLE_ARROW) {
+                    $this->openEndpoint('BEH-OPEN-ROUTE', 'Public REST route reaches a sensitive function', $c + 2, $this->valueEnd($c + 2, $arrayEnd), $line);
+                    break;
+                }
+            }
+        }
+    }
+
+    private function enclosingArray(int $k, int $floor): int
+    {
+        $depth = 0;
+        for ($b = $k - 1; $b > $floor; $b--) {
+            $text = $this->t[$b][0] === 0 ? $this->t[$b][1] : null;
+            if ($text === ')' || $text === ']') {
+                $depth++;
+            } elseif ($text === '(' || $text === '[') {
+                if ($depth === 0) {
+                    return $b;
+                }
+                $depth--;
+            }
+        }
+        return $floor;
+    }
+
+    private function valueEnd(int $start, int $limit): int
+    {
+        $depth = 0;
+        for ($k = $start; $k < $limit; $k++) {
+            $text = $this->t[$k][0] === 0 ? $this->t[$k][1] : null;
+            if ($text === '(' || $text === '[' || $text === '{') {
+                $depth++;
+            } elseif ($text === ')' || $text === ']' || $text === '}') {
+                $depth--;
+            } elseif ($text === ',' && $depth === 0) {
+                return $k - 1;
+            }
+        }
+        return $limit - 1;
+    }
+
+    private function openEndpoint(string $rule, string $title, int $start, int $end, int $line): void
+    {
+        $body = $this->callbackBody($start, $end);
+        if ($body === null) {
+            return;
+        }
+        $sensitive = false;
+        for ($k = $body[0]; $k <= $body[1]; $k++) {
+            if ($this->t[$k][0] === T_EVAL) {
+                $sensitive = true;
+                continue;
+            }
+            $name = $this->name($k);
+            if ($name === null || !$this->isCall($k)) {
+                continue;
+            }
+            if (isset(self::AUTH_CHECKS[$name])) {
+                return;
+            }
+            if (isset(self::OPEN_ROUTE_SINKS[$name])) {
+                $sensitive = true;
+            }
+        }
+        if ($sensitive) {
+            $this->hit($rule, 'critical', $line, $title, 'Anyone can reach this code without logging in, and no capability or nonce check was found.', 'medium');
+        }
+    }
+
+    /** Finds the body of an inline closure, or of a named function in this file. */
+    private function callbackBody(int $start, int $end): ?array
+    {
+        $name = null;
+        for ($k = $start; $k <= $end; $k++) {
+            $id = $this->t[$k][0];
+            if ($id === T_FUNCTION) {
+                return $this->bodyOf($k);
+            }
+            if ($id === T_FN) {
+                return [$k, $end];
+            }
+            if ($id === T_CONSTANT_ENCAPSED_STRING) {
+                $name = strtolower($this->unquote($this->t[$k][1]));
+            }
+        }
+        if ($name === null) {
+            return null;
+        }
+        if ($this->functions === null) {
+            $this->functions = [];
+            for ($k = 0; $k < $this->n; $k++) {
+                if ($this->t[$k][0] === T_FUNCTION) {
+                    $next = $this->text($k + 1) === '&' ? $k + 2 : $k + 1;
+                    if (($this->t[$next][0] ?? 0) === T_STRING) {
+                        $this->functions[strtolower($this->t[$next][1])] = $k;
+                    }
+                }
+            }
+        }
+        return isset($this->functions[$name]) ? $this->bodyOf($this->functions[$name]) : null;
+    }
+
+    private function bodyOf(int $function): ?array
+    {
+        $open = $function + 1;
+        while ($open < $this->n && $this->text($open) !== '{') {
+            if ($this->text($open) === ';') {
+                return null;
+            }
+            $open++;
+        }
+        $depth = 0;
+        for ($k = $open; $k < $this->n; $k++) {
+            $id = $this->t[$k][0];
+            $text = $id === 0 ? $this->t[$k][1] : null;
+            if ($text === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $depth++;
+            } elseif ($text === '}' && --$depth === 0) {
+                return [$open, $k];
+            }
+        }
+        return $open < $this->n ? [$open, $this->n - 1] : null;
     }
 
     /** Finds functions in this file that read request data, such as a cookie wrapper. */
@@ -314,7 +610,11 @@ final class BehaviorAnalyzer
     private function fileLevel(array $literals, bool $hasDecoder, ?int $userHideLine): void
     {
         if ($userHideLine !== null) {
-            $this->hit('BEH-HIDE-USER', 'medium', $userHideLine, 'Code alters the admin user list', 'This filter can hide accounts. Check the users table directly.');
+            if ($this->excludesAccounts()) {
+                $this->hit('BEH-HIDE-USER', 'medium', $userHideLine, 'Code excludes accounts from the admin user list', 'This filter can hide accounts. Check the users table directly.');
+            } else {
+                $this->hit('BEH-USER-LIST-FILTER', 'low', $userHideLine, 'Code filters the admin user list', 'Usually harmless, but confirm that it does not hide accounts.');
+            }
         }
         if ($hasDecoder) {
             foreach ($literals as [$value, $line]) {
@@ -324,6 +624,37 @@ final class BehaviorAnalyzer
                 }
             }
         }
+        $gotos = 0;
+        $statements = 0;
+        foreach ($this->t as [$id, $text]) {
+            if ($id === T_GOTO) {
+                $gotos++;
+            } elseif ($id === 0 && $text === ';') {
+                $statements++;
+            }
+        }
+        if ($gotos >= self::MIN_GOTOS && $gotos * 10 >= $statements) {
+            $line = 1;
+            foreach ($this->t as [$id, , $tokenLine]) {
+                if ($id === T_GOTO) {
+                    $line = $tokenLine;
+                    break;
+                }
+            }
+            $this->hit('BEH-GOTO-OBFUSCATION', 'high', $line, 'Control flow is scrambled with goto', 'Obfuscators use dense goto jumps to hide what code does.', 'medium');
+        }
+    }
+
+    /** Looks for SQL that filters out specific accounts, which is how user-hiding malware works. */
+    private function excludesAccounts(): bool
+    {
+        foreach ($this->t as [$id, $text]) {
+            if (($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE)
+                && preg_match('/\b(?:user_login|user_email|user_nicename|ID)\b[`\'"\s]*(?:!=|<>|(?i:NOT\s+(?:IN|LIKE))\b)/', $text)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function evalSink(int $i, array $taint): void
@@ -368,6 +699,8 @@ final class BehaviorAnalyzer
             $this->hit('BEH-DYNAMIC-CALL', 'critical', $line, 'Request data chooses which function runs', 'A visitor can call any PHP function.');
         } elseif (isset($strings[$text]) && isset(self::DANGEROUS[strtolower($strings[$text])])) {
             $this->hit('BEH-DYNAMIC-CALL', $argFlow === [] ? 'high' : 'critical', $line, 'Obfuscated call to ' . strtolower($strings[$text]) . '()', 'The function name is hidden in a variable.');
+        } elseif (isset($callee['decoded'], $strings[$text]) && isset(self::HARMLESS_CODECS[strtolower($strings[$text])])) {
+            $this->hit('BEH-DYNAMIC-CALL', 'low', $line, 'Disguised call to ' . strtolower($strings[$text]) . '()', 'The name is hidden, but this function only compresses or encodes data.');
         } elseif (isset($callee['decoded'])) {
             $this->hit('BEH-DYNAMIC-CALL', 'high', $line, 'Decoded data chooses which function runs', 'Function names decoded at runtime are a common obfuscation.');
         }
@@ -398,10 +731,23 @@ final class BehaviorAnalyzer
         $unknownUntil = -1;
         for ($k = $start; $k <= $end && $k < $this->n; $k++) {
             [$id, $text] = $this->t[$k];
+            if ($id === 0 && $text === '$') {
+                if (isset(self::SOURCES['$' . $this->variableVariable($k)])) {
+                    $out['request'] = true;
+                    $out['direct'] = true;
+                }
+                continue;
+            }
             if ($id === T_VARIABLE) {
                 if (isset(self::SOURCES[$text])) {
                     $out['request'] = true;
                     if ($k > $unknownUntil) {
+                        $out['direct'] = true;
+                    }
+                } elseif ($text === '$GLOBALS') {
+                    if ($this->text($k + 1) === '[' && ($this->t[$k + 2][0] ?? 0) === T_CONSTANT_ENCAPSED_STRING
+                        && isset(self::SOURCES['$' . $this->unquote($this->t[$k + 2][1])])) {
+                        $out['request'] = true;
                         $out['direct'] = true;
                     }
                 } elseif ($text === '$_SERVER') {
@@ -446,6 +792,22 @@ final class BehaviorAnalyzer
         return $out;
     }
 
+    /** Resolves $$name and ${'name'} when the target is a known string. */
+    private function variableVariable(int $k): string
+    {
+        $next = $this->t[$k + 1] ?? null;
+        if ($next === null) {
+            return '';
+        }
+        if ($next[0] === T_VARIABLE) {
+            return (string) ($this->liveStrings[$next[1]] ?? '');
+        }
+        if ($next[1] === '{' && ($this->t[$k + 2][0] ?? 0) === T_CONSTANT_ENCAPSED_STRING && $this->text($k + 3) === '}') {
+            return $this->unquote($this->t[$k + 2][1]);
+        }
+        return '';
+    }
+
     private function isRemoteRead(string $name, int $i): bool
     {
         if (!in_array($name, ['file_get_contents', 'fopen', 'file', 'readfile'], true)) {
@@ -466,47 +828,69 @@ final class BehaviorAnalyzer
         if ($start > $end) {
             return null;
         }
-        $name = $this->name($start);
-        if ($name !== null && $this->text($start + 1) === '(' && $this->closeOf($start + 1) === $end) {
-            $inner = $this->fold($start + 2, $end - 1);
-            if ($inner === null) {
-                return null;
+        $out = '';
+        $depth = 0;
+        $part = $start;
+        for ($k = $start; $k <= $end + 1; $k++) {
+            $text = $k <= $end && $this->t[$k][0] === 0 ? $this->t[$k][1] : null;
+            if ($text === '(') {
+                $depth++;
+            } elseif ($text === ')') {
+                $depth--;
             }
-            switch ($name) {
-                case 'strrev':
-                    return strrev($inner);
-                case 'str_rot13':
-                    return str_rot13($inner);
-                case 'base64_decode':
-                    $decoded = base64_decode($inner, true);
-                    return $decoded === false ? null : $decoded;
-                case 'hex2bin':
-                    $decoded = ctype_xdigit($inner) && strlen($inner) % 2 === 0 ? hex2bin($inner) : false;
-                    return $decoded === false ? null : $decoded;
-                case 'strtolower':
-                    return strtolower($inner);
+            if ($k > $end || ($text === '.' && $depth === 0)) {
+                $piece = $this->foldTerm($part, $k - 1);
+                if ($piece === null) {
+                    return null;
+                }
+                $out .= $piece;
+                $part = $k + 1;
             }
+        }
+        return $out;
+    }
+
+    private function foldTerm(int $start, int $end): ?string
+    {
+        if ($start > $end) {
             return null;
         }
-        $out = '';
-        for ($k = $start; $k <= $end; $k++) {
-            $expectString = ($k - $start) % 2 === 0;
-            if ($expectString && $this->t[$k][0] === T_CONSTANT_ENCAPSED_STRING) {
-                $out .= $this->unquote($this->t[$k][1]);
-            } elseif (!$expectString && $this->t[$k][1] === '.') {
-                continue;
-            } else {
-                return null;
-            }
+        if ($start === $end) {
+            return $this->t[$start][0] === T_CONSTANT_ENCAPSED_STRING ? $this->unquote($this->t[$start][1]) : null;
         }
-        return ($end - $start) % 2 === 0 ? $out : null;
+        $name = $this->name($start);
+        if ($name === null || $this->text($start + 1) !== '(' || $this->closeOf($start + 1) !== $end) {
+            return null;
+        }
+        if ($name === 'chr' && $end === $start + 3 && $this->t[$start + 2][0] === T_LNUMBER) {
+            return chr(intval($this->t[$start + 2][1], 0) % 256);
+        }
+        $inner = $this->fold($start + 2, $end - 1);
+        if ($inner === null) {
+            return null;
+        }
+        switch ($name) {
+            case 'strrev':
+                return strrev($inner);
+            case 'str_rot13':
+                return str_rot13($inner);
+            case 'base64_decode':
+                $decoded = base64_decode($inner, true);
+                return $decoded === false ? null : $decoded;
+            case 'hex2bin':
+                $decoded = ctype_xdigit($inner) && strlen($inner) % 2 === 0 ? hex2bin($inner) : false;
+                return $decoded === false ? null : $decoded;
+            case 'strtolower':
+                return strtolower($inner);
+        }
+        return null;
     }
 
     private function tokenize(string $code): void
     {
         $this->t = [];
         $line = 1;
-        foreach (@token_get_all($code) as $token) {
+        foreach (Util::tokens($code) as $token) {
             if (is_array($token)) {
                 $line = $token[2];
                 if (!in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
@@ -649,7 +1033,8 @@ final class BehaviorAnalyzer
         return $literal[0] === '"' ? stripcslashes($inner) : str_replace(["\\'", '\\\\'], ["'", '\\'], $inner);
     }
 
-    private function hit(string $rule, string $severity, int $line, string $title, string $why): void
+    /** @param string|null $componentSeverity used in a plugin or theme that has no official reference */
+    private function hit(string $rule, string $severity, int $line, string $title, string $why, ?string $componentSeverity = null): void
     {
         $key = $rule . ':' . $line;
         $existing = $this->hits[$key] ?? null;
@@ -659,6 +1044,7 @@ final class BehaviorAnalyzer
         $this->hits[$key] = [
             'rule' => $rule,
             'severity' => $severity,
+            'component_severity' => $componentSeverity,
             'line' => $line,
             'title' => $title,
             'why' => $why,

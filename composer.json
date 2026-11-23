@@ -1,0 +1,25 @@
+{
+    "name": "wpmalware-removal/wordpress-malware-triage-scanner",
+    "description": "Read-only WordPress compromise triage: integrity, unverified code, behavior, and database checks.",
+    "type": "project",
+    "license": "GPL-2.0-or-later",
+    "keywords": ["wordpress", "security", "malware", "incident-response", "cli"],
+    "bin": ["bin/wptriage"],
+    "require": {
+        "php": ">=7.4",
+        "ext-json": "*",
+        "ext-tokenizer": "*"
+    },
+    "suggest": {
+        "ext-curl": "Required to download official checksums",
+        "ext-mysqli": "Required for the database audit",
+        "ext-zip": "Required to verify WordPress.org themes"
+    },
+    "autoload": {
+        "psr-4": { "WPTriage\\": "src/" }
+    },
+    "scripts": {
+        "test": "php tests/run.php",
+        "build": "php -d phar.readonly=0 build/build-phar.php"
+    }
+}

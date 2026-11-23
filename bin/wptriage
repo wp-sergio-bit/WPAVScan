@@ -1,0 +1,27 @@
+#!/usr/bin/env php
+<?php
+
+if (PHP_SAPI !== 'cli') {
+    exit(2);
+}
+if (PHP_VERSION_ID < 70400) {
+    fwrite(STDERR, "wptriage requires PHP 7.4 or newer.\n");
+    exit(2);
+}
+if (!extension_loaded('tokenizer')) {
+    fwrite(STDERR, "wptriage requires the PHP tokenizer extension.\n");
+    exit(2);
+}
+
+error_reporting(E_ALL & ~E_DEPRECATED);
+ini_set('display_errors', 'stderr');
+ini_set('memory_limit', '1G');
+
+spl_autoload_register(function ($class) {
+    $prefix = 'WPTriage\\';
+    if (strpos($class, $prefix) === 0) {
+        require dirname(__DIR__) . '/src/' . substr($class, strlen($prefix)) . '.php';
+    }
+});
+
+exit((new WPTriage\Cli())->run($argv));

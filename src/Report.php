@@ -1,0 +1,89 @@
+<?php
+
+namespace WPTriage;
+
+final class Report
+{
+    /** @var Finding[] */
+    private $findings = [];
+    private $seen = [];
+    /** @var string[] Reasons the scan did not cover everything. */
+    public $gaps = [];
+    public $stats = [
+        'files' => 0,
+        'verified' => 0,
+        'analyzed' => 0,
+        'skipped_large' => 0,
+        'unreadable' => 0,
+        'unverified_components' => [],
+        'database' => 'not scanned',
+    ];
+    public $site = [];
+
+    public function add(Finding $finding): void
+    {
+        $key = $finding->rule . '|' . $finding->path . '|' . $finding->line;
+        if (isset($this->seen[$key])) {
+            return;
+        }
+        $this->seen[$key] = true;
+        $this->findings[] = $finding;
+    }
+
+    public function gap(string $reason): void
+    {
+        if (!in_array($reason, $this->gaps, true)) {
+            $this->gaps[] = $reason;
+        }
+    }
+
+    /** @return Finding[] sorted most severe first */
+    public function findings(string $minSeverity = 'info'): array
+    {
+        $min = Finding::SEVERITIES[$minSeverity];
+        $out = array_values(array_filter($this->findings, function (Finding $f) use ($min) {
+            return $f->rank() >= $min;
+        }));
+        usort($out, function (Finding $a, Finding $b) {
+            return [$b->rank(), $a->path, (int) $a->line, $a->rule] <=> [$a->rank(), $b->path, (int) $b->line, $b->rule];
+        });
+        return $out;
+    }
+
+    public function counts(): array
+    {
+        $counts = array_fill_keys(array_keys(Finding::SEVERITIES), 0);
+        foreach ($this->findings as $f) {
+            $counts[$f->severity]++;
+        }
+        return $counts;
+    }
+
+    public function isComplete(): bool
+    {
+        return $this->gaps === [];
+    }
+
+    public function exitCode(string $failOn): int
+    {
+        if ($this->findings($failOn) !== []) {
+            return 1;
+        }
+        return $this->isComplete() ? 0 : 3;
+    }
+
+    public function toArray(string $minSeverity): array
+    {
+        return [
+            'tool' => ['name' => 'wptriage', 'version' => Cli::VERSION],
+            'site' => $this->site,
+            'complete' => $this->isComplete(),
+            'gaps' => $this->gaps,
+            'stats' => $this->stats,
+            'counts' => $this->counts(),
+            'findings' => array_map(function (Finding $f) {
+                return $f->toArray();
+            }, $this->findings($minSeverity)),
+        ];
+    }
+}

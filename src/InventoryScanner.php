@@ -1,0 +1,139 @@
+<?php
+
+namespace WPTriage;
+
+/** Flags unverified code in places attackers favor, even when the code itself looks clean. */
+final class InventoryScanner
+{
+    const DROPINS = [
+        'advanced-cache.php', 'db.php', 'db-error.php', 'install.php', 'maintenance.php', 'object-cache.php',
+        'php-error.php', 'fatal-error-handler.php', 'sunrise.php', 'blog-deleted.php', 'blog-inactive.php', 'blog-suspended.php',
+    ];
+
+    private $report;
+
+    public function __construct(Report $report)
+    {
+        $this->report = $report;
+    }
+
+    public function scan(Site $site, array $files, array $verified): void
+    {
+        foreach ($files as $path => $file) {
+            if (isset($verified[$path])) {
+                continue;
+            }
+            if ($file['link']) {
+                $this->symlink($site, $path, $file);
+                continue;
+            }
+            $base = strtolower(basename($path));
+            if ($base === '.htaccess') {
+                $this->htaccess($path, $file);
+            } elseif ($base === '.user.ini' || $base === 'php.ini') {
+                $this->iniFile($path, $file);
+            } elseif (Util::isExecutable($path)) {
+                $this->codeFile($path, $file);
+            } elseif (strpos($path, 'wp-content/uploads/') === 0) {
+                $this->hiddenPhp($path, $file);
+            }
+        }
+    }
+
+    private function codeFile(string $path, array $file): void
+    {
+        $code = $file['size'] <= Util::MAX_FILE_BYTES ? Util::read($file['abs']) : null;
+        if ($code !== null && Util::isInertPhp($code)) {
+            return;
+        }
+        $base = basename($path);
+
+        if (preg_match('/\.(jpe?g|png|gif|webp|svg|ico|bmp|pdf|txt|css|js|zip)\.[a-z0-9]+$/i', $base)) {
+            $this->flag('INV-DOUBLE-EXTENSION', 'high', 'Code file disguised with a double extension', $path, 'A media-style name that ends in a PHP extension is a common webshell disguise.');
+        }
+        if ($base[0] === '.') {
+            $this->flag('INV-HIDDEN-CODE', 'high', 'Hidden PHP file', $path, 'Dotfiles do not appear in many file managers.');
+        }
+        if (strpos($path, 'wp-content/uploads/') === 0) {
+            $this->flag('INV-PHP-IN-UPLOADS', 'high', 'Executable code in uploads', $path, 'Uploads should hold media, not executable code.');
+        } elseif (strpos($path, 'wp-content/mu-plugins/') === 0) {
+            $this->flag('INV-MU-PLUGIN', 'medium', 'Must-use plugin requires review', $path, 'MU-plugins always run and cannot be disabled from wp-admin.');
+        } elseif (preg_match('#^wp-content/[^/]+$#', $path)) {
+            if (in_array(strtolower($base), self::DROPINS, true)) {
+                $this->flag('INV-DROPIN', 'medium', 'Drop-in requires review', $path, 'Drop-ins load early and can intercept core behavior.');
+            } else {
+                $this->flag('INV-WP-CONTENT-ROOT', 'high', 'Unknown code in wp-content root', $path, 'WordPress does not load arbitrary files from this location.');
+            }
+        } elseif (preg_match('#^wp-content/(plugins|themes)/(?!(?:.*/)?(?:src|lib|includes|vendor)/).+/(js|css|images?|img|fonts)/#i', $path)) {
+            $this->flag('INV-CODE-IN-ASSET-DIR', 'medium', 'PHP file inside an asset folder', $path, 'Payloads are often disguised as theme or plugin assets.');
+        }
+    }
+
+    private function hiddenPhp(string $path, array $file): void
+    {
+        if ($file['size'] > Util::MAX_FILE_BYTES) {
+            return;
+        }
+        $data = Util::read($file['abs']);
+        if ($data !== null && stripos($data, '<?php') !== false) {
+            $this->flag('INV-PHP-IN-MEDIA', 'high', 'PHP code embedded in a non-code upload', $path, 'Media files should not contain PHP open tags.');
+        }
+    }
+
+    private function htaccess(string $path, array $file): void
+    {
+        $text = Util::read($file['abs']);
+        if ($text === null) {
+            return;
+        }
+        foreach (preg_split('/\R/', $text) as $i => $line) {
+            $trim = trim($line);
+            if ($trim === '' || $trim[0] === '#') {
+                continue;
+            }
+            if (preg_match('/^(AddHandler|AddType)\b.*php.*\.(jpe?g|png|gif|ico|txt|css|js|svg|pdf|html?)\b/i', $trim)) {
+                $this->flag('CFG-HTACCESS-HANDLER', 'high', '.htaccess runs non-PHP files as PHP', $path, 'This lets an image or text file execute as code.', $i + 1, $trim);
+            }
+            if (preg_match('/auto_(prepend|append)_file/i', $trim)) {
+                $this->flag('CFG-AUTO-PREPEND', 'high', 'PHP auto-prepend set in .htaccess', $path, 'This runs a chosen file before every PHP request.', $i + 1, $trim);
+            }
+            if (preg_match('/RewriteCond\s+%\{HTTP_(USER_AGENT|REFERER)\}.*(google|bing|yahoo|baidu|yandex)/i', $trim)) {
+                $this->flag('CFG-HTACCESS-CLOAKING', 'medium', '.htaccess rule targets search engines', $path, 'SEO spam often serves different content to crawlers or search visitors.', $i + 1, $trim);
+            }
+        }
+    }
+
+    private function iniFile(string $path, array $file): void
+    {
+        $text = Util::read($file['abs']);
+        if ($text === null) {
+            return;
+        }
+        foreach (preg_split('/\R/', $text) as $i => $line) {
+            if (!preg_match('/^\s*auto_(?:prepend|append)_file\s*=\s*["\']?([^"\';\s]+)/i', $line, $m) || strtolower($m[1]) === 'none') {
+                continue;
+            }
+            $wordfence = basename($m[1]) === 'wordfence-waf.php';
+            $this->flag('CFG-AUTO-PREPEND', $wordfence ? 'low' : 'high', 'PHP auto-prepend configured', $path,
+                $wordfence ? 'This is the usual Wordfence firewall setup. Confirm the target file.' : 'This runs a chosen file before every PHP request.', $i + 1, trim($line));
+        }
+    }
+
+    private function symlink(Site $site, string $path, array $file): void
+    {
+        $target = realpath($file['abs']);
+        if ($target === false) {
+            $target = (string) @readlink($file['abs']);
+            $this->flag('INV-SYMLINK', 'low', 'Broken symlink', $path, 'The link target does not exist.', null, $target);
+            return;
+        }
+        if ($target !== $site->root && strpos($target, $site->root . '/') !== 0) {
+            $this->flag('INV-SYMLINK', 'medium', 'Symlink points outside the site', $path, 'Links can expose other sites or system files. The target was not scanned.', null, $target);
+        }
+    }
+
+    private function flag(string $rule, string $severity, string $title, string $path, string $why, ?int $line = null, ?string $evidence = null): void
+    {
+        $this->report->add(new Finding($rule, $severity, 'location', $title, $path, $line, $evidence, $why));
+    }
+}

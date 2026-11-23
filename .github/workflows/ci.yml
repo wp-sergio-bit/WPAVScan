@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, mysqli, pdo_sqlite, tokenizer, zip
+          coverage: none
+      - run: find src bin tests build -type f \( -name '*.php' -o -name wptriage \) -print0 | xargs -0 -n1 php -l
+      - run: php tests/run.php
+      - run: php -d phar.readonly=0 build/build-phar.php
+      - run: php dist/wptriage.phar --version

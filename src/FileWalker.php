@@ -1,0 +1,45 @@
+<?php
+
+namespace WPTriage;
+
+/** Walks a tree without following symlinks, so a link cannot pull the scan outside the site. */
+final class FileWalker
+{
+    /** @return array<string,array{abs:string,size:int,link:bool}> keyed by site-relative path */
+    public function walk(string $root, Report $report): array
+    {
+        $files = [];
+        $stack = [''];
+        while ($stack !== []) {
+            $rel = array_pop($stack);
+            $dir = $rel === '' ? $root : $root . '/' . $rel;
+            $names = @scandir($dir);
+            if ($names === false) {
+                $report->stats['unreadable']++;
+                $report->gap('Some directories could not be read. Run as the site owner or root.');
+                continue;
+            }
+            foreach ($names as $name) {
+                if ($name === '.' || $name === '..') {
+                    continue;
+                }
+                $childRel = $rel === '' ? $name : $rel . '/' . $name;
+                $abs = $root . '/' . $childRel;
+                if (is_link($abs)) {
+                    $files[$childRel] = ['abs' => $abs, 'size' => 0, 'link' => true];
+                } elseif (is_dir($abs)) {
+                    $stack[] = $childRel;
+                } elseif (is_file($abs)) {
+                    $files[$childRel] = ['abs' => $abs, 'size' => (int) @filesize($abs), 'link' => false];
+                    if (!is_readable($abs)) {
+                        $report->stats['unreadable']++;
+                        $report->gap('Some files could not be read. Run as the site owner or root.');
+                    }
+                }
+            }
+        }
+        ksort($files, SORT_STRING);
+        $report->stats['files'] = count($files);
+        return $files;
+    }
+}

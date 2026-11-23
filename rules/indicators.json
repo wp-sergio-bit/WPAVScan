@@ -1,0 +1,82 @@
+{
+  "version": "2026.11.23",
+  "indicators": [
+    {
+      "id": "IOC-POPCASH-FILE-1",
+      "type": "file_name",
+      "value": "wp-ppck-assets.php",
+      "severity": "high",
+      "title": "Known PopCash pop-under loader file name",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1vrjuu3/found_popcash_stealth_popunder_malware_hiding_in/"
+    },
+    {
+      "id": "IOC-POPCASH-FILE-2",
+      "type": "file_name",
+      "value": "qtt-ppck-core.php",
+      "severity": "high",
+      "title": "Known PopCash pop-under payload file name",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1vrjuu3/found_popcash_stealth_popunder_malware_hiding_in/"
+    },
+    {
+      "id": "IOC-POPCASH-API",
+      "type": "content",
+      "value": "api-js.popcash.net",
+      "severity": "medium",
+      "title": "Server-side PopCash API call",
+      "note": "PopCash is an ad network, so confirm whether the site owner added this integration.",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1vrjuu3/found_popcash_stealth_popunder_malware_hiding_in/"
+    },
+    {
+      "id": "IOC-RANKMATH-DOMAIN",
+      "type": "content",
+      "value": "rank1cdn.com",
+      "severity": "critical",
+      "title": "Domain linked to the Rank Math Pro supply-chain compromise",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1x82rol/rank_math_pro_affected_by_supply_chain_attack/"
+    },
+    {
+      "id": "IOC-RANKMATH-VERSION",
+      "type": "plugin_version",
+      "slug": "seo-by-rank-math-pro",
+      "value": "3.0.123",
+      "severity": "high",
+      "title": "Rank Math Pro version with a known compromised release window",
+      "note": "This version alone does not prove compromise. Check whether it was downloaded or updated between 2026-10-15 20:02 and 2026-10-16 07:12 UTC.",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1x82rol/rank_math_pro_affected_by_supply_chain_attack/"
+    },
+    {
+      "id": "IOC-GDPR-COOKIE-VERSION",
+      "type": "plugin_version",
+      "slug": "gdpr-cookie-consent",
+      "value": "4.4.1",
+      "severity": "high",
+      "title": "Plugin version with an actively exploited file upload flaw",
+      "note": "This is a vulnerable version, not proof of compromise. Update it and check uploads for PHP files.",
+      "source": "https://www.reddit.com/r/Wordpress/comments/1w3dycj/my_wordpress_site_was_attacked_by_an_actively/"
+    },
+    {
+      "id": "IOC-OPTION-HDRA",
+      "type": "option_name",
+      "value": "_hdra_core",
+      "severity": "high",
+      "title": "Option name associated with a public WordPress malware campaign",
+      "source": "https://github.com/mgenchev/wp-cli-security-scan"
+    },
+    {
+      "id": "IOC-OPTION-PRE-USER",
+      "type": "option_name",
+      "value": "_pre_user_id",
+      "severity": "high",
+      "title": "Option name associated with a public WordPress malware campaign",
+      "source": "https://github.com/mgenchev/wp-cli-security-scan"
+    },
+    {
+      "id": "IOC-OPTION-API-SN",
+      "type": "option_name",
+      "value": "API_SN_CLOUDSERVER",
+      "severity": "high",
+      "title": "Option name associated with a public WordPress malware campaign",
+      "source": "https://github.com/mgenchev/wp-cli-security-scan"
+    }
+  ]
+}

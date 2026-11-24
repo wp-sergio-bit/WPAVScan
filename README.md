@@ -8,8 +8,6 @@ wptriage is a free, read-only command-line scanner for WordPress incident respon
 ![PHP 7.4+](https://img.shields.io/badge/PHP-7.4%2B-777bb4.svg)
 ![Read-only](https://img.shields.io/badge/site%20access-read--only-2ea44f.svg)
 
-Built and maintained by [WP Malware Removal](https://wpmalware-removal.com/), based on hands-on cleanup of hacked WordPress sites.
-
 ## Why wptriage
 
 Most malware scanners match signatures, and attackers change signatures every week. wptriage takes a different approach.

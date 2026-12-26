@@ -2,11 +2,16 @@
 
 namespace WPTriage;
 
-/** Checks persistence spots that survive a core reinstall: wp-config.php, robots.txt, and static sitemaps. */
+/** Checks spots that survive a core reinstall: wp-config.php, robots.txt, static sitemaps, and static pages. */
 final class ConfigAuditor
 {
     const DANGEROUS = ['base64_decode', 'gzinflate', 'gzuncompress', 'str_rot13', 'assert', 'system', 'exec', 'shell_exec', 'passthru', 'popen', 'proc_open', 'file_get_contents', 'curl_exec', 'create_function'];
     const SOURCES = ['$_GET', '$_POST', '$_REQUEST', '$_COOKIE', '$_FILES'];
+
+    const PAGE_BYTES = 262144;
+    /** Pages that wait longer than this are usually notices, not doorways. */
+    const INSTANT_SECONDS = 5;
+    const SMALL_PAGE = 4096;
 
     private $report;
 
@@ -103,6 +108,9 @@ final class ConfigAuditor
         }
         $hosts = array_values(array_unique(array_filter($hosts)));
         foreach ($files as $path => $file) {
+            if (preg_match('/\.html?$/i', $path) && !$file['link'] && !isset($verified[$path])) {
+                $this->page((string) $path, (string) Util::read($file['abs'], self::PAGE_BYTES), $hosts);
+            }
             if (strpos($path, '/') !== false || $file['link'] || isset($verified[$path]) || $file['size'] > Util::MAX_FILE_BYTES) {
                 continue;
             }
@@ -112,6 +120,44 @@ final class ConfigAuditor
                 $this->sitemap($path, (string) Util::read($file['abs']), $hosts);
             }
         }
+    }
+
+    private function page(string $path, string $html, array $hosts): void
+    {
+        $url = self::instantRedirect($html);
+        if ($url === null || ($hosts !== [] && !self::isForeign($url, $hosts))) {
+            return;
+        }
+        // Plugins and themes ship pages that forward to their online documentation.
+        $severity = Util::componentRoot($path) !== null && !$this->report->strict() ? 'low' : ($hosts === [] ? 'medium' : 'high');
+        $this->report->add(new Finding('CFG-HTML-REDIRECT', $severity, 'config', 'HTML page sends visitors to another site at once', $path, null, $url,
+            $hosts === [] ? 'The site address is unknown, so check that this is not your own domain.' : 'Spam and phishing campaigns plant pages like this on hacked sites.'));
+    }
+
+    /** The absolute URL a page opens by itself without waiting, or null. */
+    public static function instantRedirect(string $html): ?string
+    {
+        // Browsers ignore comments, and <noscript> only covers visitors without JavaScript.
+        $html = (string) preg_replace('/<!--.*?-->|<noscript\b.*?<\/noscript>/is', '', $html);
+        if (preg_match_all('/<meta\b[^>]*>/i', $html, $tags)) {
+            foreach ($tags[0] as $tag) {
+                if (preg_match('/http-equiv\s*=\s*["\']?refresh\b/i', $tag)
+                    && preg_match('/content\s*=\s*["\']?\s*(\d+)(?:\.\d*)?\s*[;,]\s*(?:url\s*=)?\s*[\'"]?((?:https?:)?\/\/[^"\'\s>]+)/i', html_entity_decode($tag, ENT_NOQUOTES), $m)
+                    && (int) $m[1] <= self::INSTANT_SECONDS) {
+                    return $m[2];
+                }
+            }
+        }
+        // In a full page, a location change is usually the answer to a click. In a tiny one it is the whole purpose.
+        if (strlen(trim($html)) <= self::SMALL_PAGE && preg_match_all('/<script\b[^>]*>(.*?)<\/script>/is', $html, $scripts)) {
+            foreach ($scripts[1] as $js) {
+                if (!preg_match('/\bfunction\b|=>|addEventListener/', $js)
+                    && preg_match('/\blocation(?:\.href)?\s*(?:=|\.(?:replace|assign)\s*\()\s*["\']((?:https?:)?\/\/[^"\'\s]+)["\']/i', $js, $m)) {
+                    return $m[1];
+                }
+            }
+        }
+        return null;
     }
 
     private function robots(string $path, string $text, array $hosts): void

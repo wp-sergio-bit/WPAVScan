@@ -20,6 +20,7 @@ foreach (glob($root . '/src/*.php') as $file) {
     $phar->addFile($file, 'src/' . basename($file));
 }
 $phar->addFile($root . '/rules/indicators.json', 'rules/indicators.json');
+$phar->addFile($root . '/rules/yara/webshells-php.yar', 'rules/yara/webshells-php.yar');
 $phar->addFile($root . '/LICENSE', 'LICENSE');
 $entry = preg_replace('/^#!.*\n/', '', (string) file_get_contents($root . '/bin/wptriage'));
 $phar->addFromString('bin/wptriage', $entry);

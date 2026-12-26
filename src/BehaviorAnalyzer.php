@@ -35,10 +35,19 @@ final class BehaviorAnalyzer
     private $hits = [];
     private $liveStrings = [];
     private $functions = null;
+    private $ownName = null;
+    private $menuAdded = [];
+    private $menuRemoved = [];
 
-    /** @return array<int,array{rule:string,severity:string,line:int,title:string,why:string,evidence:string}> */
-    public function analyze(string $code): array
+    /**
+     * @param string|null $path where the file is, which lets a script be recognized when it overwrites itself
+     * @return array<int,array{rule:string,severity:string,line:int,title:string,why:string,evidence:string}>
+     */
+    public function analyze(string $code, ?string $path = null): array
     {
+        $this->ownName = $path === null ? null : strtolower(basename($path));
+        $this->menuAdded = [];
+        $this->menuRemoved = [];
         if (strpos($code, '<?') === false) {
             $code = "<?php\n" . $code;
         }
@@ -123,6 +132,20 @@ final class BehaviorAnalyzer
                             $scope['fixedPaths'][$text] = true;
                         } else {
                             unset($scope['fixedPaths'][$text]);
+                        }
+                    }
+                    if ($next === '=') {
+                        unset($scope['selfVars'][$text], $scope['handles'][$text]);
+                        $target = $this->writeTarget($i + 2, $end, $scope['selfVars']);
+                        if ($target === 'self') {
+                            $scope['selfVars'][$text] = true;
+                        }
+                        $open = $this->text($i + 2) === '@' ? $i + 3 : $i + 2;
+                        if ($this->name($open) === 'fopen' && $this->isCall($open)) {
+                            $openArgs = $this->splitArgs($open + 1, $this->closeOf($open + 1));
+                            if (isset($openArgs[1]) && preg_match('/[waxc+]/', $this->literalText($openArgs[1][0], $openArgs[1][1]))) {
+                                $scope['handles'][$text] = $this->writeTarget($openArgs[0][0], $openArgs[0][1], $scope['selfVars']);
+                            }
                         }
                     }
                     if ($this->readsPassword($i + 2, $end, $scope['pwdVars'])) {
@@ -218,6 +241,18 @@ final class BehaviorAnalyzer
                 if ($content !== [] && ($phpTarget || isset($target['request']))) {
                     $this->hit('BEH-WRITE-CODE', 'high', $line, 'Untrusted data is written to a code path', 'This pattern is used to drop or restore backdoors.');
                 }
+                $this->selfReplace($this->writeTarget($args[0][0], $args[0][1], $scope['selfVars']), $content, $line);
+            } elseif (($name === 'fwrite' || $name === 'fputs') && isset($args[1]) && isset($scope['handles'][$this->t[$args[0][0]][1]])) {
+                $content = $this->classify($args[1][0], $args[1][1], $taint);
+                $target = $scope['handles'][$this->t[$args[0][0]][1]];
+                if (isset($content['remote']) || isset($content['decoded'])) {
+                    if ($target === 'php') {
+                        $this->hit('BEH-WRITE-CODE', 'high', $line, 'Untrusted data is written to a code path', 'This pattern is used to drop or restore backdoors.', 'medium');
+                    }
+                    $this->selfReplace($target, $content, $line);
+                }
+            } elseif ($name === 'copy' && isset($args[1]) && preg_match('#^(?:https?|ftp)://#i', $this->literalText($args[0][0], $args[0][1]))) {
+                $this->selfReplace($this->writeTarget($args[1][0], $args[1][1], $scope['selfVars']), ['remote' => true], $line);
             } elseif ($name === 'move_uploaded_file' && isset($args[1])) {
                 if (isset($this->classify($args[1][0], $args[1][1], $taint)['request'])) {
                     $this->hit('BEH-UPLOAD-PATH', 'high', $line, 'Request data controls an upload destination', 'A visitor may be able to place a file at any path, including PHP.');
@@ -244,6 +279,7 @@ final class BehaviorAnalyzer
                     $this->noteCloakAction($scope, $line);
                 }
             }
+            $this->menuCall($name, $args, $line);
             if (($name === 'wp_create_user' || $name === 'wp_insert_user') && $scope['adminLine'] === null) {
                 $scope['adminLine'] = $line;
             }
@@ -261,7 +297,62 @@ final class BehaviorAnalyzer
     private static function freshScope(): array
     {
         return ['source' => false, 'adminLine' => null, 'adminLiteral' => false, 'jsHeader' => null, 'remoteEcho' => false,
-            'userAgent' => false, 'crawler' => false, 'cloakLine' => null, 'authCookie' => null, 'fixedLogin' => false, 'authCheck' => false, 'pwdVars' => [], 'fixedPaths' => []];
+            'userAgent' => false, 'crawler' => false, 'cloakLine' => null, 'authCookie' => null, 'fixedLogin' => false, 'authCheck' => false, 'pwdVars' => [], 'fixedPaths' => [], 'selfVars' => [], 'handles' => []];
+    }
+
+    /** Says whether a path is this very file ("self"), another PHP file ("php"), or neither. */
+    private function writeTarget(int $start, int $end, array $selfVars): ?string
+    {
+        for ($k = $start; $k <= $end && $k < $this->n; $k++) {
+            [$id, $text] = $this->t[$k];
+            // dirname(__FILE__) and __FILE__ . '.log' name other files.
+            $alone = $this->text($k - 1) !== '.' && $this->text($k + 1) !== '.' && ($this->text($k + 1) !== ')' || $this->text($k + 2) !== '.');
+            if ($id === T_VARIABLE && isset($selfVars[$text]) && $start === $end) {
+                return 'self';
+            }
+            $server = $text === '$_SERVER' && $this->text($k + 1) === '[' && in_array($this->unquote((string) $this->text($k + 2)), ['SCRIPT_FILENAME', 'PHP_SELF', 'SCRIPT_NAME'], true);
+            if (($id === T_FILE || $server) && $alone) {
+                $wrap = $k > $start && $this->text($k - 1) === '(' ? $this->name($k - 2) : null;
+                if ($k === $start || $wrap === 'basename' || $wrap === 'realpath') {
+                    return 'self';
+                }
+            }
+        }
+        $path = $this->literalText($start, $end);
+        if ($this->ownName !== null && $path !== '' && strtolower(basename($path)) === $this->ownName && $this->ownName !== 'index.php') {
+            return 'self';
+        }
+        return preg_match('/\.(?:php\d?|phtml)$/i', $path) ? 'php' : null;
+    }
+
+    private function selfReplace(?string $target, array $content, int $line): void
+    {
+        if ($target === 'self' && (isset($content['remote']) || isset($content['request']))) {
+            $this->hit('BEH-SELF-REPLACE', 'critical', $line, 'Script downloads code and overwrites itself', 'The real payload replaces this file when it first runs, or whenever the attacker changes it.', 'high');
+        }
+    }
+
+    /** Collects literal admin page names, to spot a plugin that registers a page and then removes it. */
+    private function menuCall(string $name, array $args, int $line): void
+    {
+        $slugAt = ['add_menu_page' => 3, 'add_submenu_page' => 4, 'add_options_page' => 3, 'add_management_page' => 3, 'add_plugins_page' => 3, 'add_users_page' => 3, 'add_theme_page' => 3];
+        $removeAt = ['remove_menu_page' => 0, 'remove_submenu_page' => 1];
+        $at = $slugAt[$name] ?? $removeAt[$name] ?? null;
+        if ($at === null || !isset($args[$at])) {
+            return;
+        }
+        $slug = $this->fold($args[$at][0], $args[$at][1]);
+        if ($slug !== null && isset($slugAt[$name])) {
+            // Hidden setup wizards are normally registered under the dashboard, not as settings pages.
+            $settings = $name !== 'add_submenu_page' || $this->fold($args[0][0], $args[0][1]) === 'options-general.php';
+            $this->menuAdded[$slug] = $settings || !empty($this->menuAdded[$slug]);
+        } elseif ($slug !== null) {
+            $parent = $name === 'remove_submenu_page' ? $this->fold($args[0][0], $args[0][1]) : null;
+            // WordPress repeats a menu as its own first entry, and removing that copy hides nothing.
+            if ($parent !== $slug) {
+                $this->menuRemoved[$slug] = [$line, $parent === 'options-general.php'];
+            }
+        }
     }
 
     /** Checks signals that only count when they occur together in one function. */
@@ -655,6 +746,11 @@ final class BehaviorAnalyzer
 
     private function fileLevel(?int $userHideLine): void
     {
+        foreach ($this->menuRemoved as $slug => [$line, $settings]) {
+            if (!empty($this->menuAdded[$slug])) {
+                $this->hit('BEH-HIDE-MENU', 'medium', $line, 'Plugin removes its own settings page from the menu', 'The page still works for anyone who knows its address. Malware does this so the owner does not notice it.', $settings ? 'medium' : 'low');
+            }
+        }
         if ($userHideLine !== null) {
             if ($this->excludesAccounts()) {
                 $this->hit('BEH-HIDE-USER', 'medium', $userHideLine, 'Code excludes accounts from the admin user list', 'This filter can hide accounts. Check the users table directly.');

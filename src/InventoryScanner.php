@@ -134,6 +134,9 @@ final class InventoryScanner
             $this->flag('INV-POLYGLOT', 'critical', 'PHP file starts with an image header', $path, 'Image and PHP polyglots pass upload filters and are then loaded as code.');
         }
         $this->typosquat($path);
+        if ($code !== null) {
+            $this->fakeCorePlugin($path, $code);
+        }
         if ($code !== null && strpos($code, '<?') === false && preg_match('/<html\b/i', $code) && preg_match('/<title\b/i', $code)) {
             $this->staticPages[dirname($path)][] = $path;
         } else {
@@ -230,6 +233,8 @@ final class InventoryScanner
             }
             if (preg_match('/^RewriteRule\s+\S+\s+\/?(?!index\.php)[\w-]+\.php\?\S*\$\d/i', $trim)) {
                 $this->flag('CFG-HTACCESS-DOORWAY', 'medium', '.htaccess routes generated URLs to a script', $path, 'SEO spam uses rules like this to serve thousands of fake pages.', $i + 1, $trim);
+            } else {
+                $this->doorwayFolder($path, $trim, $i + 1);
             }
             if (preg_match('/^(AddHandler|AddType)\b.*php.*\.(jpe?g|png|gif|ico|txt|css|js|svg|pdf|html?)\b/i', $trim)) {
                 $this->flag('CFG-HTACCESS-HANDLER', 'high', '.htaccess runs non-PHP files as PHP', $path, 'This lets an image or text file execute as code.', $i + 1, $trim);
@@ -243,6 +248,44 @@ final class InventoryScanner
         }
         if ($symlinkLine !== null && $symlinkStrong) {
             $this->flag('CFG-HTACCESS-SYMLINK', 'high', '.htaccess enables directory browsing through symlinks', $path, 'Symlink attacks use this to read files from other sites on the server.', $symlinkLine[0], $symlinkLine[1]);
+        }
+    }
+
+    /** Spam kits keep their pages in a random folder and send made-up URLs or a fake sitemap there. */
+    private function doorwayFolder(string $path, string $rule, int $line): void
+    {
+        if (!preg_match('#^RewriteRule\s+(\S+)\s+/?((?!wp-(?:content|admin|includes)/)[\w.-]+(?:/[\w.-]+)*?)/((?:index(\\\\)?\.php)?\?\S*=\$\d\S*|\$\d)(?:\s|$)#i', $rule, $m)) {
+            return;
+        }
+        $query = $m[3][0] !== '$';
+        $sitemap = stripos($m[1], 'sitemap') !== false || preg_match('/\\\\?\.xml/i', $m[1]);
+        if (!$query && !$sitemap) {
+            return;
+        }
+        // A backslash in the target has no purpose. It comes from kits that reuse a pattern as the target.
+        $kit = ($m[4] ?? '') !== '';
+        $this->flag('CFG-HTACCESS-DOORWAY', $kit ? 'high' : 'medium', '.htaccess sends ' . ($sitemap ? 'sitemap' : 'made-up') . ' URLs to a separate folder', $path,
+            "SEO spam kits hide their pages this way. Check what is in the folder {$m[2]}/.", $line, $rule);
+    }
+
+    /** Malware registers itself as a plugin that sounds like a part of WordPress. */
+    private function fakeCorePlugin(string $path, string $code): void
+    {
+        if (!preg_match('#^wp-content/(?:plugins|mu-plugins)/(?:[^/]+/)?[^/]+$#', $path)) {
+            return;
+        }
+        $head = substr($code, 0, 8192);
+        if (!preg_match('/^[ \t\/*#@]*Plugin Name:[ \t]*(.+)$/mi', $head, $name)) {
+            return;
+        }
+        $author = preg_match('/^[ \t\/*#@]*Author:[ \t]*(.+)$/mi', $head, $m) ? trim($m[1]) : '';
+        $official = (bool) preg_match('/^(?:the\s+)?word\s?press(?:\.org|\.com)?(?:\s+(?:core|security|foundation|dev(?:elopment)?|team))*$/i', $author)
+            || preg_match('#^[ \t\/*\#@]*Author URI:[ \t]*https?://(?:www\.)?wordpress\.(?:org|com)/?\s*$#mi', $head);
+        $core = (bool) preg_match('/^(?:the\s+)?(?:word\s?press|wp)[\s_-]*(?:core|system|kernel|engine|base|main|security\s+(?:update|patch|core))\b/i', trim($name[1]));
+        if ($official && $core) {
+            $this->flag('INV-FAKE-CORE-PLUGIN', 'high', 'Plugin pretends to be part of WordPress', $path, 'WordPress core never ships as a plugin. Malware uses such names so owners leave it alone.', null, trim($name[1]) . ', author ' . $author);
+        } elseif ($official) {
+            $this->flag('INV-FAKE-CORE-PLUGIN', 'low', 'Plugin names WordPress as its author but does not match an official release', $path, 'Confirm where it came from.', null, trim($name[1]) . ', author ' . $author);
         }
     }
 

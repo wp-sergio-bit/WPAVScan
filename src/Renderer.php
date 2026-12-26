@@ -25,8 +25,48 @@ final class Renderer
         $out[] = 'WordPress ' . Util::clean((string) $site['wordpress'], 40) . ' (' . Util::clean((string) $site['locale'], 20) . "), {$site['plugins']} plugins, {$site['themes']} themes";
         $out[] = '';
 
+        $this->findings($report->findings($minSeverity), $out);
+        $this->timeline($report, $out);
+
+        $audit = $report->auditFindings($minSeverity);
+        if ($audit !== []) {
+            $out[] = $this->paint('1', 'Vulnerable code (possible weaknesses, not signs of compromise)');
+            $this->findings($audit, $out);
+        }
+
+        $counts = $report->counts();
+        $out[] = sprintf('Findings: %d critical, %d high, %d medium, %d low, %d info', $counts['critical'], $counts['high'], $counts['medium'], $counts['low'], $counts['info']);
+        $out[] = sprintf('Coverage: %d files, %d proven identical to official releases, %d code and %d JavaScript files analyzed, database %s',
+            $stats['files'], $stats['verified'], $stats['analyzed'], $stats['js_analyzed'], $stats['database']);
+        $out[] = 'Known vulnerabilities: ' . $stats['vulnerabilities'];
+        if ($stats['level'] > 1) {
+            $out[] = 'Level: ' . ($stats['level'] === 2 ? '2 (strict)' : '3 (paranoid), weak signals often have an innocent explanation');
+        }
+        if ($stats['yara'] !== 'not used') {
+            $out[] = 'YARA: ' . $stats['yara'];
+        }
+        if ($stats['code_audit'] !== 'not used') {
+            $out[] = 'Code audit: ' . $stats['code_audit'];
+        }
+        if ($stats['unverified_components'] !== []) {
+            $out[] = 'No public reference (premium or custom, behavior-checked only): ' . Util::clean(implode(', ', $stats['unverified_components']), 4000);
+        }
+        if ($stats['reference_unavailable'] !== []) {
+            $out[] = 'Reference download failed: ' . Util::clean(implode(', ', $stats['reference_unavailable']), 4000);
+        }
+        foreach ($report->gaps as $gap) {
+            $out[] = $this->paint('33', 'Incomplete: ') . $gap;
+        }
+        $out[] = '';
+        $out[] = $this->paint('1', $this->verdict($report));
+        return implode("\n", $out) . "\n";
+    }
+
+    /** @param Finding[] $findings */
+    private function findings(array $findings, array &$out): void
+    {
         $current = null;
-        foreach ($report->findings($minSeverity) as $f) {
+        foreach ($findings as $f) {
             if ($f->severity !== $current) {
                 $current = $f->severity;
                 $out[] = $this->paint(self::COLORS[$current], ' ' . strtoupper($current) . ' ');
@@ -44,26 +84,6 @@ final class Renderer
         if ($current !== null) {
             $out[] = '';
         }
-
-        $this->timeline($report, $out);
-
-        $counts = $report->counts();
-        $out[] = sprintf('Findings: %d critical, %d high, %d medium, %d low, %d info', $counts['critical'], $counts['high'], $counts['medium'], $counts['low'], $counts['info']);
-        $out[] = sprintf('Coverage: %d files, %d proven identical to official releases, %d code and %d JavaScript files analyzed, database %s',
-            $stats['files'], $stats['verified'], $stats['analyzed'], $stats['js_analyzed'], $stats['database']);
-        $out[] = 'Known vulnerabilities: ' . $stats['vulnerabilities'];
-        if ($stats['unverified_components'] !== []) {
-            $out[] = 'No public reference (premium or custom, behavior-checked only): ' . Util::clean(implode(', ', $stats['unverified_components']), 4000);
-        }
-        if ($stats['reference_unavailable'] !== []) {
-            $out[] = 'Reference download failed: ' . Util::clean(implode(', ', $stats['reference_unavailable']), 4000);
-        }
-        foreach ($report->gaps as $gap) {
-            $out[] = $this->paint('33', 'Incomplete: ') . $gap;
-        }
-        $out[] = '';
-        $out[] = $this->paint('1', $this->verdict($report));
-        return implode("\n", $out) . "\n";
     }
 
     private function timeline(Report $report, array &$out): void

@@ -188,6 +188,41 @@ final class Util
         }));
     }
 
+    /**
+     * Reads a large file in overlapping pieces that start at a line break where possible.
+     *
+     * @return \Generator<array{data:string,line:int,php:bool}> line is the number of lines before the piece,
+     *                                                         and php is true when it starts inside a PHP block
+     */
+    public static function windows(string $abs, int $limit, int $size = 2097152, int $overlap = 65536): \Generator
+    {
+        $in = is_file($abs) && !is_link($abs) ? @fopen($abs, 'rb') : false;
+        if ($in === false) {
+            return;
+        }
+        $data = (string) stream_get_contents($in, $size);
+        $line = 0;
+        $php = false;
+        for ($read = strlen($data); $data !== ''; ) {
+            yield ['data' => $data, 'line' => $line, 'php' => $php];
+            $more = $read < $limit ? (string) stream_get_contents($in, $size - $overlap) : '';
+            if ($more === '') {
+                break;
+            }
+            $read += strlen($more);
+            $cut = max(0, strlen($data) - $overlap);
+            $break = strpos($data, "\n", $cut);
+            $cut = $break === false ? $cut : $break + 1;
+            $before = substr($data, 0, $cut);
+            $open = strrpos($before, '<?');
+            $close = strrpos($before, '?>');
+            $php = $open === false ? ($close === false ? $php : false) : ($close === false || $open > $close);
+            $line += substr_count($before, "\n");
+            $data = substr($data, $cut) . $more;
+        }
+        fclose($in);
+    }
+
     public static function read(string $abs, int $max = self::MAX_FILE_BYTES): ?string
     {
         if (!is_file($abs) || is_link($abs) || !is_readable($abs)) {

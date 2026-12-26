@@ -21,6 +21,7 @@ final class Progress
     private $mode;
     private $report;
     private $stage = 0;
+    private $total = self::STAGES;
     private $label = '';
     private $active = false;
     private $lineShown = false;
@@ -58,6 +59,12 @@ final class Progress
     public function watch(Report $report): void
     {
         $this->report = $report;
+    }
+
+    /** Optional checks add their own stages. */
+    public function addStage(): void
+    {
+        $this->total++;
     }
 
     public function stage(string $label): void
@@ -180,7 +187,7 @@ final class Progress
 
     private function prefix(): string
     {
-        return sprintf('[%d/%d] %-' . self::LABEL_WIDTH . 's ', $this->stage, self::STAGES, $this->label);
+        return sprintf('[%d/%d] %-' . self::LABEL_WIDTH . 's ', $this->stage, $this->total, $this->label);
     }
 
     private function clearLine(): void

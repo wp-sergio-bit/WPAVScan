@@ -143,6 +143,7 @@ foreach ($groups as $batch => $samples) {
     ksort($files, SORT_STRING);
     $report = new Report();
     $scanner->inspect($site, $files, $report);
+    (new ConfigAuditor($report))->publicFiles($site, $files, []);
     $byFile = [];
     foreach ($report->findings('low') as $finding) {
         if (isset($files[$finding->path])) {

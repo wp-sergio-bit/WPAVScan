@@ -77,14 +77,17 @@ Keep the tool and its reports outside the site. wptriage refuses to write a repo
 | Layer | Examples |
 | --- | --- |
 | Integrity | Modified, missing, or extra core files. Plugins via official checksums. Themes via official release zips. |
-| Unverified code | PHP in uploads and unknown folders, PHP under non-PHP names, doorway pages, double extensions, hidden files, MU-plugins, drop-ins, image/PHP polyglots, core-name typosquats, quarantined files. |
-| Server config | `.htaccess` handlers that run images as PHP, malware lockout rules, source disclosure, symlink browsing, `DirectoryIndex` hijacks, weakened `php.ini` settings, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rogue sitemaps and `robots.txt`. |
-| Behavior | Request data reaching `eval`, commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, and stream-wrapper loaders. |
+| Unverified code | PHP in uploads and unknown folders, PHP under non-PHP names, doorway pages, double extensions, hidden files, MU-plugins, drop-ins, image/PHP polyglots, core-name typosquats, quarantined files, plugins that pretend to be part of WordPress. |
+| Server config | `.htaccess` handlers that run images as PHP, malware lockout rules, source disclosure, symlink browsing, `DirectoryIndex` hijacks, weakened `php.ini` settings, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rewrite rules that send spam URLs to a hidden folder, rogue sitemaps and `robots.txt`, HTML pages that redirect to another site at once. |
+| Exposed files | Downloadable `debug.log`, SQL dumps, `wp-config.php` copies, and Duplicator logs, plus leftover installers, `searchreplacedb2.php`, and `emergency.php`. Their contents are never quoted. |
+| Behavior | Request data reaching `eval`, commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, stream-wrapper loaders, scripts that download code over themselves, and plugins that hide their own settings page. |
 | Obfuscation | Any code written to hide itself: character-by-character strings, escaped text, generated names, indexed calls, split or packed data, and `goto` scrambling. |
 | Attacker tools | Recognized by capability, not name: web file managers, uploaders, credential harvesters, droppers, secret-token backdoors, self-deleting scripts, and forged file dates. |
-| JavaScript | Card skimmers, miners, and hidden loaders or redirects in unverified files and stored content. |
+| JavaScript | Card skimmers, miners, hidden loaders or redirects, shuffled word lists, and obfuscated code added to the end of normal scripts. |
 | Database | Privileged and recent accounts, application passwords, active sessions, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, metadata, comments, cron, and snippets, plus spam content and hidden links. |
 | Known vulnerabilities | Installed core, plugin, and theme versions matched locally against the Wordfence Intelligence feed. Optional. |
+| Vulnerable code | Request data reaching SQL, file reads, writes, and deletes, uploads, includes, or option names, and missing permission checks. Optional, with `--audit-code`. |
+| YARA | Webshell rules run by an installed YARA program. Optional, with `--yara`. |
 | Indicators | Updatable campaign rules in `rules/indicators.json`, each with a public source. |
 
 Files proven identical to an official release skip behavior analysis, which removes most false positives.
@@ -107,6 +110,11 @@ wptriage scan <path> [options]
 --output=<file>        Write the report to a file outside the scanned site
 --min-severity=<s>     Lowest severity to show (default: low)
 --fail-on=<s>          Exit 1 at or above this severity (default: high)
+--level=1|2|3          Scan level (default: 1)
+--paranoid             Same as --level=3
+--yara                 Also run YARA rules on unverified files
+--yara-rules=<path>    Use your own YARA rule file or folder. Implies --yara
+--audit-code           Look for vulnerable code in plugins and themes
 --no-db                Skip the database audit
 --allow-remote-db      Allow a non-local DB_HOST from wp-config.php
 --db-sqlite=<file>     Audit a SQLite copy of the WordPress tables
@@ -121,6 +129,30 @@ wptriage scan <path> [options]
 
 In a terminal, scan status updates live on stderr. When stderr is redirected, wptriage stays silent unless you pass `--progress`, which prints plain log lines. The report on stdout is never affected.
 
+### Scan levels
+
+| Level | What changes |
+| --- | --- |
+| 1 (default) | Findings that are normal inside plugins and themes get a lower severity when no official release is available to compare with. |
+| 2 | No lower severity. Expect false alarms from login, mail, and file-manager plugins. |
+| 3, `--paranoid` | Level 2, plus weak signals (never above medium), code inside zip, tar, and gzip files, and files over 5 MB. |
+
+Use level 2 or 3 when you already know the site was hacked and want to miss as little as possible.
+
+### YARA
+
+`--yara` needs [YARA-X](https://github.com/VirusTotal/yara-x) (`yr`) or YARA (`yara`) in your `PATH`. Everything else works without it. If you ask for YARA and it is missing, the report says the scan was incomplete.
+
+The bundled rules are the PHP webshell rules by Arnim Rupp from [signature-base](https://github.com/Neo23x0/signature-base), under the [Detection Rule License 1.1](https://github.com/Neo23x0/signature-base/blob/master/LICENSE). Only files that could not be verified are checked.
+
+### Vulnerable code
+
+`--audit-code` looks for the way in rather than the malware. It checks every plugin and theme, including official releases, and rates each problem by who can reach it: visitors, any logged-in user, or administrators. Results use `VULN-*` rules and appear in their own section. They never affect the verdict or the exit code, because vulnerable code does not mean the site was hacked.
+
+These are leads to review, not confirmed vulnerabilities. XSS is not covered yet.
+
+### Finding the entry point
+
 To find the likely entry point, set a free [Wordfence Intelligence](https://www.wordfence.com/threat-intel/) API key. The feed is downloaded and matched locally, so nothing about your site is sent. Vulnerable versions are reported as possible entry points, never as proof of compromise.
 
 ```bash
@@ -131,7 +163,7 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Nothing at the fail-on level, and the scan was complete |
-| 1 | Findings at or above the fail-on level |
+| 1 | Findings at or above the fail-on level. `--audit-code` results do not count |
 | 2 | Usage or runtime error |
 | 3 | Nothing at the fail-on level, but the scan was **incomplete** |
 
@@ -150,7 +182,9 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 > **Status: v0.1, early release.** The MySQL connection has been tested on MySQL 5.7 only. Treat findings as leads for an investigator, and treat a quiet result as "nothing found", not "clean".
 
 - Premium and custom code has no public reference, so it can only be checked by behavior.
-- Taint tracking stays within a function and does not follow data across files.
+- Malware checks follow data within one function only. `--audit-code` also follows it between functions and files, but not through hooks with computed names, and it cannot judge custom token or signature checks.
+- At level 1, JavaScript and other non-PHP files over 5 MB are skipped without a notice. Level 3 reads them.
+- Archives in rar, 7z, bz2, and xz format, and archives inside archives, are not opened. Level 3 reports this as a gap.
 - Determined attackers can write code that static analysis will not catch.
 - Core checksums from WordPress.org are MD5.
 - Multisite audits cover only the main site tables.
@@ -179,4 +213,4 @@ Issues and pull requests are welcome, especially new indicators with a public so
 
 ## License
 
-GPL-2.0-or-later. See [LICENSE](LICENSE).
+GPL-2.0-or-later. See [LICENSE](LICENSE). The YARA rules in `rules/yara` are third-party work under the Detection Rule License 1.1.

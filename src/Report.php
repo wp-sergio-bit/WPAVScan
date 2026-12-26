@@ -6,6 +6,8 @@ final class Report
 {
     /** @var Finding[] */
     private $findings = [];
+    /** @var Finding[] Weaknesses found by --audit-code. They say nothing about whether the site was hacked. */
+    private $audit = [];
     private $seen = [];
     /** @var string[] Reasons the scan did not cover everything. */
     public $gaps = [];
@@ -20,6 +22,9 @@ final class Report
         'reference_unavailable' => [],
         'database' => 'not scanned',
         'vulnerabilities' => 'not checked',
+        'level' => 1,
+        'yara' => 'not used',
+        'code_audit' => 'not used',
     ];
     public $site = [];
     /** @var array<int,array{path:string,changed:string,modified:string,severity:?string}> */
@@ -35,7 +40,16 @@ final class Report
             return;
         }
         $this->seen[$key] = true;
-        $this->findings[] = $finding;
+        if ($finding->category === Finding::AUDIT) {
+            $this->audit[] = $finding;
+        } else {
+            $this->findings[] = $finding;
+        }
+    }
+
+    public function strict(): bool
+    {
+        return $this->stats['level'] >= Options::STRICT;
     }
 
     public function gap(string $reason): void
@@ -49,8 +63,19 @@ final class Report
     /** @return Finding[] sorted most severe first */
     public function findings(string $minSeverity = 'info'): array
     {
+        return self::ranked($this->findings, $minSeverity);
+    }
+
+    /** @return Finding[] vulnerable code, kept apart so it never affects the verdict or the exit code */
+    public function auditFindings(string $minSeverity = 'info'): array
+    {
+        return self::ranked($this->audit, $minSeverity);
+    }
+
+    private static function ranked(array $findings, string $minSeverity): array
+    {
         $min = Finding::SEVERITIES[$minSeverity];
-        $out = array_values(array_filter($this->findings, function (Finding $f) use ($min) {
+        $out = array_values(array_filter($findings, function (Finding $f) use ($min) {
             return $f->rank() >= $min;
         }));
         usort($out, function (Finding $a, Finding $b) {
@@ -100,6 +125,9 @@ final class Report
             'findings' => array_map(function (Finding $f) {
                 return $f->toArray();
             }, $this->findings($minSeverity)),
+            'code_audit' => array_map(function (Finding $f) {
+                return $f->toArray();
+            }, $this->auditFindings($minSeverity)),
         ];
     }
 }

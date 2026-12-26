@@ -18,6 +18,15 @@ final class JsAnalyzer
     const SKIM_WINDOW = 1200;
     const MAX_FIELD_MATCHES = 25;
     const MIN_OBFUSCATED_NAMES = 20;
+    /** A function that builds a word list, then replaces itself with one that returns the list. */
+    const WORD_LIST = '/\b([\w$]+)\s*=\s*function\s*\(\s*\)\s*\{\s*return\s+[\w$]+\s*;?\s*\}\s*[;,]?\s*(?:return\s+)?\1\s*\(\s*\)/';
+    /** The list is rotated until a checksum of its entries matches. */
+    const ROTATION = '/(?:\.push|\[\s*[\'"]push[\'"]\s*\])\s*\(\s*[\w$]+\s*(?:\.shift|\[\s*[\'"]shift[\'"]\s*\])\s*\(\s*\)\s*\)/';
+    const MIN_CHECKSUM_PARTS = 4;
+    /** An "already loaded?" test such as if(ndsw===undefined){ or if(typeof ndsw==="undefined"){ */
+    const LOAD_GUARD = '/;\s*if\s*\(\s*(?:typeof\s+[\w$]+\s*={2,3}\s*[\'"]undefined[\'"]|[\w$]+\s*={2,3}\s*(?:undefined|void 0))\s*\)\s*\{/';
+    const MIN_HOST_FILE = 200;
+    const MAX_APPENDED = 40000;
     const PAYMENT_HOSTS = ['stripe.com', 'stripe.network', 'paypal.com', 'paypalobjects.com', 'braintreegateway.com', 'braintree-api.com', 'squareup.com', 'squarecdn.com', 'authorize.net', 'adyen.com', 'klarna.com', 'mollie.com', 'razorpay.com', 'checkout.com', 'worldpay.com', 'google.com', 'gstatic.com', 'w3.org', 'wordpress.org', 'woocommerce.com', 'github.com'];
 
     /** @return array<int,array{rule:string,severity:string,component_severity:string,line:int,title:string,why:string,evidence:string}> */
@@ -29,6 +38,8 @@ final class JsAnalyzer
         $this->match($hits, $js, '/document\.write\s*\(\s*' . self::DECODE . '/', 'JS-DECODED-EXEC', 'high', 'medium', 'JavaScript writes decoded markup', 'Injected scripts hide their real behavior this way.');
         $this->match($hits, $js, '/\.src\s*=\s*' . self::DECODE . '/', 'JS-HIDDEN-LOADER', 'high', 'medium', 'Script or image URL is hidden with encoding', 'Loaders hide the address of the attacker\'s server.');
         $this->match($hits, $js, '/\blocation(?:\.href)?\s*=\s*' . self::REDIRECT_DECODE . '|\blocation\.(?:replace|assign)\s*\(\s*' . self::REDIRECT_DECODE . '/', 'JS-HIDDEN-REDIRECT', 'high', 'medium', 'Redirect target is hidden with encoding', 'Malicious redirects send visitors to spam or scam pages.');
+        $this->match($hits, $js, '/\b(?:eval|Function)\s*\(\s*(?:(?:decodeURIComponent|unescape|atob)\s*\(\s*)?(?:document\.cookie|(?:window\.)?name\s*\))/', 'JS-DECODED-EXEC', 'high', 'high', 'JavaScript runs code taken from a cookie or window name', 'The real payload is delivered separately, so this file looks harmless.');
+        $this->wordList($hits, $js);
         $this->skimmer($hits, $js);
         if (preg_match_all('/\b_0x[a-f0-9]{4,}\b/', $js) >= self::MIN_OBFUSCATED_NAMES
             && preg_match('/createElement\s*\(|\beval\b|\blocation\b|\batob\b/', $js, $m, PREG_OFFSET_CAPTURE)) {
@@ -52,7 +63,57 @@ final class JsAnalyzer
         if (preg_match_all('/\b_0x[a-f0-9]{4,}\b/', $text, $m, PREG_OFFSET_CAPTURE) >= self::MIN_OBFUSCATED_NAMES) {
             $hits[] = $this->hit($text, $m[0][0][1], 'OBFUSCATED-JS', 'high', 'medium', 'Obfuscated JavaScript inside a PHP file', 'Injected scripts are commonly hidden in theme templates this way.');
         }
+        $offset = self::wordListOffset($text);
+        if ($offset !== null) {
+            $hits[] = $this->hit($text, $offset, 'JS-STRING-ARRAY', 'high', 'medium', 'JavaScript in a PHP file hides its text in a shuffled word list', 'Injected scripts are commonly hidden in theme templates this way.');
+        }
         return $hits;
+    }
+
+    /** Start of a shuffled word list, which common obfuscators generate, or null. */
+    private static function wordListOffset(string $js): ?int
+    {
+        if (!preg_match(self::WORD_LIST, $js, $list, PREG_OFFSET_CAPTURE)
+            || !preg_match_all(self::ROTATION, $js, $rotations, PREG_OFFSET_CAPTURE)) {
+            return null;
+        }
+        foreach ($rotations[0] as [, $at]) {
+            $start = max(0, $at - 2500);
+            if (substr_count(substr($js, $start, $at - $start), 'parseInt(') >= self::MIN_CHECKSUM_PARTS) {
+                return min($list[0][1], $at);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Obfuscation alone may be a commercial script. Obfuscation added after the end of a normal
+     * script is how mass infections modify every .js file on a site.
+     */
+    private function wordList(array &$hits, string $js): void
+    {
+        $offset = self::wordListOffset($js);
+        if ($offset === null) {
+            return;
+        }
+        $hits[] = $this->hit($js, $offset, 'JS-STRING-ARRAY', 'high', 'medium', 'JavaScript hides its text in a shuffled word list', 'Some commercial code is protected this way, but injected malware usually is too.');
+
+        $from = max(0, $offset - 6000);
+        $start = null;
+        if (preg_match_all(self::LOAD_GUARD, substr($js, $from, $offset - $from), $guards, PREG_OFFSET_CAPTURE)) {
+            $start = $from + end($guards[0])[1];
+        } elseif (preg_match_all('/(?:\}\s*\)?\s*\([^(){}]{0,60}\)\s*\)?|\}\s*\)|sourceMappingURL=\S+)\s*;*\s*(?=(?:var|const|let|function|\(function)\b|\(function)/', substr($js, $from, $offset - $from), $ends, PREG_OFFSET_CAPTURE)) {
+            $start = $from + $ends[0][0][1] + strlen($ends[0][0][0]);
+        }
+        if ($start === null || $start < self::MIN_HOST_FILE || strlen($js) - $start > self::MAX_APPENDED) {
+            return;
+        }
+        // The script before it must be a different kind of code, not the start of the same obfuscated bundle.
+        $before = substr($js, 0, $start);
+        if (preg_match('/\b_0x[a-f0-9]{4,}\b|\b0x[a-f0-9]+\)\s*[+\]]/', $before)) {
+            return;
+        }
+        $hits[] = $this->hit($js, $start, 'JS-APPENDED-CODE', 'critical', 'high', 'Obfuscated code was added to the end of a normal script', 'Mass infections add the same block to every .js file. Restore the file from a clean copy.');
     }
 
     private function match(array &$hits, string $js, string $pattern, string $rule, string $severity, string $component, string $title, string $why): void

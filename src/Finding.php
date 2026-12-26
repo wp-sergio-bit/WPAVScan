@@ -5,6 +5,8 @@ namespace WPTriage;
 final class Finding
 {
     const SEVERITIES = ['critical' => 4, 'high' => 3, 'medium' => 2, 'low' => 1, 'info' => 0];
+    /** Category of --audit-code results. Report keeps these apart from signs of compromise. */
+    const AUDIT = 'code-audit';
 
     public $rule;
     public $severity;

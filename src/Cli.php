@@ -18,6 +18,12 @@ Options:
   --output=<file>        Write the report to a file outside the scanned site
   --min-severity=<s>     Lowest severity to show: info, low, medium, high, critical (default: low)
   --fail-on=<s>          Exit 1 at or above this severity (default: high)
+  --level=1|2|3          1 normal (default), 2 strict: full severity for plugins and themes that
+                         cannot be verified, 3 paranoid: also weak signals, archives, and files over 5 MB
+  --paranoid             Same as --level=3
+  --yara                 Also run YARA rules on unverified files (needs yr or yara installed)
+  --yara-rules=<path>    Use your own YARA rule file or folder. Implies --yara
+  --audit-code           Look for vulnerable code in plugins and themes. Reported separately
   --no-db                Skip the database audit
   --allow-remote-db      Allow connecting to a non-local DB_HOST from wp-config.php
   --db-sqlite=<file>     Audit a SQLite copy of the WordPress tables instead of MySQL
@@ -35,14 +41,14 @@ Environment:
 
 Exit codes:
   0  No findings at the fail-on level, and the scan was complete
-  1  Findings at or above the fail-on level
+  1  Findings at or above the fail-on level (--audit-code results do not count)
   2  Usage or runtime error
   3  No findings at the fail-on level, but the scan was incomplete
 
 TXT;
 
-    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-vulns', 'no-color', 'progress', 'no-progress', 'help', 'version'];
-    const VALUES = ['format', 'output', 'min-severity', 'fail-on', 'db-sqlite', 'cache-dir', 'since'];
+    const FLAGS = ['no-db', 'allow-remote-db', 'offline', 'no-vulns', 'no-color', 'progress', 'no-progress', 'help', 'version', 'paranoid', 'yara', 'audit-code'];
+    const VALUES = ['format', 'output', 'min-severity', 'fail-on', 'db-sqlite', 'cache-dir', 'since', 'level', 'yara-rules'];
 
     public function run(array $argv): int
     {
@@ -91,6 +97,7 @@ TXT;
 
         $cache = $options['cache-dir'] ?? ((getenv('HOME') ?: sys_get_temp_dir()) . '/.cache/wptriage');
         $this->assertCacheOutsideSite($cache, $site->root);
+        $scan = $this->scanOptions($options, $cache, $site->root);
         $client = new ChecksumClient($cache, isset($options['offline']));
         $indicators = Indicators::load(dirname(__DIR__) . '/rules/indicators.json');
         $progress = new Progress(STDERR, Progress::resolveMode(
@@ -103,7 +110,7 @@ TXT;
         try {
             $key = getenv('WORDFENCE_API_KEY');
             $feed = isset($options['no-vulns']) ? null : new VulnerabilityFeed($cache, $key === false ? null : $key, isset($options['offline']));
-            $report = (new Scanner($client, $indicators, $progress, $feed, $since))->scan($site, $this->connector($site, $options));
+            $report = (new Scanner($client, $indicators, $progress, $feed, $since, $scan))->scan($site, $this->connector($site, $options));
         } finally {
             $progress->stop();
         }
@@ -122,6 +129,34 @@ TXT;
             echo $body;
         }
         return $report->exitCode($failOn);
+    }
+
+    private function scanOptions(array $options, string $cache, string $root): Options
+    {
+        $scan = new Options();
+        if (isset($options['level'])) {
+            if (!in_array($options['level'], ['1', '2', '3'], true)) {
+                throw new \InvalidArgumentException('--level must be 1, 2, or 3');
+            }
+            $scan->level = (int) $options['level'];
+            if (isset($options['paranoid']) && !$scan->paranoid()) {
+                throw new \InvalidArgumentException('--paranoid is the same as --level=3, so use only one of them');
+            }
+        } elseif (isset($options['paranoid'])) {
+            $scan->level = Options::PARANOID;
+        }
+        $scan->audit = isset($options['audit-code']);
+        if (isset($options['yara']) || isset($options['yara-rules'])) {
+            $rules = null;
+            if (isset($options['yara-rules'])) {
+                $rules = realpath($options['yara-rules']);
+                if ($rules === false || !is_readable($rules)) {
+                    throw new \InvalidArgumentException('The YARA rules file or folder could not be read.');
+                }
+            }
+            $scan->yara = new YaraScanner($rules, $cache . '/tmp', null, $root);
+        }
+        return $scan;
     }
 
     private static function parseDate(string $value): int

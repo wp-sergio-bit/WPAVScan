@@ -194,6 +194,10 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 - JavaScript analysis looks for specific high-signal patterns and does not execute or deobfuscate code.
 - File dates can be forged, and copied or restored sites may show the copy date.
 
+## Version history
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and the [releases page](https://github.com/wpmalware-removal/wordpress-malware-triage-scanner/releases) for downloads.
+
 ## Need a hand with a hacked site?
 
 wptriage tells you what is wrong. Fixing it safely is the harder part: removing every backdoor, closing the entry point, and getting the site off blocklists without breaking it.

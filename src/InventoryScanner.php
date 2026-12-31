@@ -16,6 +16,12 @@ final class InventoryScanner
     const MIN_DOORWAY_PAGES = 5;
     const IMAGE_FILE = '/\.(?:jpe?g|png|gif|webp|ico|bmp)$/i';
 
+    /** Scripts that other interpreters run, and pages that Apache runs as server-side includes. */
+    const SCRIPT_FILE = '/\.(?:pl|py|cgi|sh|rb|lua|asp|aspx|ashx|jsp|jspx|cfm|shtml?|stm)$/i';
+    const PHP_EXTENSION = '/^(?:php\d*|phtml|phar|pht|phps|inc)$/i';
+    /** Server-side include pages have always used these names. */
+    const SSI_EXTENSION = '/^(?:shtml?|stm|html?)$/i';
+
     private $report;
     private $progress;
     private $foreign = [];
@@ -51,7 +57,11 @@ final class InventoryScanner
             } elseif (Util::isExecutable($path)) {
                 $this->codeFile($path, $file);
             } elseif (strpos($path, 'wp-content/uploads/') === 0) {
-                $this->hiddenPhp($path, $file);
+                $data = $file['size'] <= Util::MAX_FILE_BYTES ? Util::read($file['abs']) : null;
+                $this->script($path, $data);
+                if ($data !== null) {
+                    $this->hiddenPhp($path, $data);
+                }
             } elseif (preg_match(self::IMAGE_FILE, $base) && $file['size'] <= Util::MAX_FILE_BYTES) {
                 $data = Util::read($file['abs']);
                 if ($data !== null) {
@@ -96,10 +106,15 @@ final class InventoryScanner
         }
     }
 
-    private function polyglot(string $path, string $data): void
+    /** @param array|null $short a dangerous hit already found in short-tag code */
+    private function polyglot(string $path, string $data, ?array $short = null): void
     {
-        if (self::hasImageMagic($data) && stripos($data, '<?php') !== false) {
-            $this->flag('INV-POLYGLOT', 'critical', 'Image file contains PHP code', $path, 'Image and PHP polyglots pass upload filters and are then loaded as code.');
+        if (!self::hasImageMagic($data)) {
+            return;
+        }
+        $short = $short ?? HiddenPhp::dangerousShortTag($data, $path);
+        if ($short !== null || stripos($data, HiddenPhp::FULL_TAG) !== false) {
+            $this->flag('INV-POLYGLOT', 'critical', 'Image file contains PHP code', $path, 'Image and PHP polyglots pass upload filters and are then loaded as code.', $short['line'] ?? null, $short['evidence'] ?? null);
         }
     }
 
@@ -172,15 +187,31 @@ final class InventoryScanner
         }
     }
 
-    private function hiddenPhp(string $path, array $file): void
+    private function hiddenPhp(string $path, string $data): void
     {
-        if ($file['size'] > Util::MAX_FILE_BYTES) {
-            return;
-        }
-        $data = Util::read($file['abs']);
-        if ($data !== null && stripos($data, '<?php') !== false) {
+        if (stripos($data, HiddenPhp::FULL_TAG) !== false) {
             $this->flag('INV-PHP-IN-MEDIA', 'high', 'PHP code embedded in a non-code upload', $path, 'Media files should not contain PHP open tags.');
             $this->polyglot($path, $data);
+            return;
+        }
+        $short = HiddenPhp::dangerousShortTag($data, $path);
+        if ($short !== null) {
+            $this->flag('INV-PHP-IN-MEDIA', 'high', 'PHP code embedded in a non-code upload', $path, $short['title'] . '. The code uses a short open tag.', $short['line'], $short['evidence']);
+            $this->polyglot($path, $data, $short);
+        }
+    }
+
+    /** Uploads may also hold scripts for other interpreters, which run when a handler rule allows it. */
+    private function script(string $path, ?string $data): void
+    {
+        $page = (bool) preg_match('/\.(?:shtml?|stm)$/i', $path);
+        if ($page && $data !== null && preg_match('/<!--#\s*exec\s+(?:cmd|cgi)\b[^>]*/i', $data, $m, PREG_OFFSET_CAPTURE)) {
+            $this->flag('INV-SCRIPT-IN-UPLOADS', 'high', 'Uploaded page runs a system command', $path, 'Apache runs this command when server-side includes are on.', substr_count($data, "\n", 0, $m[0][1]) + 1, $m[0][0]);
+            return;
+        }
+        $shebang = $data !== null && preg_match('/^#!\s*\/[^\r\n]*/', $data, $m) ? $m[0] : null;
+        if ($shebang !== null || preg_match(self::SCRIPT_FILE, $path)) {
+            $this->flag('INV-SCRIPT-IN-UPLOADS', 'medium', 'Script file in uploads', $path, 'Uploads should hold media. This runs if the server or an .htaccess file allows scripts here.', $shebang === null ? null : 1, $shebang);
         }
     }
 
@@ -191,6 +222,10 @@ final class InventoryScanner
             return;
         }
         $block = null;
+        $inIf = false;
+        // Hardening guides map scripts to cgi-script and then turn CGI off, which blocks them.
+        $cgi = self::option($text, 'ExecCGI');
+        $ssi = self::option($text, 'Includes') !== false;
         $symlinkLine = null;
         $symlinkStrong = false;
         foreach (preg_split('/\R/', $text) as $i => $line) {
@@ -203,10 +238,16 @@ final class InventoryScanner
                 $this->lockout($path, $block, $i + 1, $trim);
             } elseif (stripos($trim, '</Files') === 0) {
                 $block = null;
+            } elseif (preg_match('/^<(\/?)(?:If|ElseIf|Else)\b/i', $trim, $condition)) {
+                $inIf = $condition[1] === '';
             }
-            if ($block !== null && preg_match('/^(?:SetHandler|ForceType)\b.*php/i', $trim) && preg_match('/jpe?g|png|gif|ico|txt|css|svg|pdf|\bjs\b/i', $block)) {
+            $setsPhp = (bool) preg_match('/^(?:SetHandler|ForceType)\b.*php/i', $trim);
+            if ($setsPhp && $block !== null && (preg_match('/jpe?g|png|gif|ico|txt|css|svg|pdf|\bjs\b/i', $block) || preg_match('/^\s*~?\s*["\']?\^?\.?\*?\$?["\']?\s*$/', $block))) {
                 $this->flag('CFG-HTACCESS-HANDLER', 'high', '.htaccess runs non-PHP files as PHP', $path, 'This lets an image or text file execute as code.', $i + 1, $trim);
+            } elseif ($setsPhp && $block === null && !$inIf) {
+                $this->flag('CFG-HTACCESS-HANDLER', 'high', '.htaccess runs every file as PHP', $path, 'The rule is not limited to .php files, so an image or text file can execute as code.', $i + 1, $trim);
             }
+            $this->scriptHandler($path, $trim, $i + 1, $block, $cgi, $ssi);
             if (preg_match('/^DirectoryIndex\s+(.+)$/i', $trim, $index)) {
                 foreach (preg_split('/\s+/', $index[1]) as $position => $entry) {
                     $code = (bool) preg_match('/\.ph(?:p\d?|tml|ar)$/i', $entry);
@@ -238,6 +279,8 @@ final class InventoryScanner
             }
             if (preg_match('/^(AddHandler|AddType)\b.*php.*\.(jpe?g|png|gif|ico|txt|css|js|svg|pdf|html?)\b/i', $trim)) {
                 $this->flag('CFG-HTACCESS-HANDLER', 'high', '.htaccess runs non-PHP files as PHP', $path, 'This lets an image or text file execute as code.', $i + 1, $trim);
+            } elseif (preg_match('/^(?:AddHandler|AddType)\s+\S*php\S*\s+(.+)$/i', $trim, $handled) && ($odd = self::extensions($handled[1], self::PHP_EXTENSION)) !== []) {
+                $this->flag('CFG-HTACCESS-HANDLER', 'medium', '.htaccess runs an unusual file type as PHP', $path, 'Files ending in .' . implode(', .', $odd) . ' execute as code. Confirm that you need this.', $i + 1, $trim);
             }
             if (preg_match('/auto_(prepend|append)_file/i', $trim)) {
                 $this->flag('CFG-AUTO-PREPEND', 'high', 'PHP auto-prepend set in .htaccess', $path, 'This runs a chosen file before every PHP request.', $i + 1, $trim);
@@ -249,6 +292,67 @@ final class InventoryScanner
         if ($symlinkLine !== null && $symlinkStrong) {
             $this->flag('CFG-HTACCESS-SYMLINK', 'high', '.htaccess enables directory browsing through symlinks', $path, 'Symlink attacks use this to read files from other sites on the server.', $symlinkLine[0], $symlinkLine[1]);
         }
+    }
+
+    /** Handlers that run files through CGI or server-side includes, which give the same access as PHP. */
+    private function scriptHandler(string $path, string $rule, int $line, ?string $block, ?bool $cgi, bool $ssi): void
+    {
+        if (!preg_match('/^(AddHandler|SetHandler|AddOutputFilter|SetOutputFilter)\s+["\']?(cgi-script|fcgid-script|fastcgi-script|server-parsed|INCLUDES)\b["\']?\s*(.*)$/i', $rule, $m)) {
+            return;
+        }
+        $handler = strtolower($m[2]);
+        if ($handler === 'server-parsed' || $handler === 'includes') {
+            if (!$ssi) {
+                return;
+            }
+            $odd = stripos($m[1], 'Add') === 0 ? self::extensions($m[3], self::SSI_EXTENSION) !== [] : ($block === null || !preg_match('/s?html?|stm/i', $block));
+            $this->flag('CFG-HTACCESS-SSI', $odd ? 'high' : 'low', $odd ? '.htaccess runs other file types as server-side includes' : '.htaccess turns on server-side includes', $path,
+                $odd ? 'A server-side include can run system commands, so an image or text file can execute.' : 'Old sites use this. Server-side includes can run system commands, so confirm that you need it.', $line, $rule);
+            return;
+        }
+        // FastCGI is an ordinary way to run .php files.
+        $extensions = self::extensions($m[3], $handler === 'cgi-script' ? '/^$/' : self::PHP_EXTENSION);
+        $all = stripos($m[1], 'Set') === 0;
+        if ($cgi === false || (!$all && $extensions === []) || ($all && $handler !== 'cgi-script' && $block !== null)) {
+            return;
+        }
+        $usual = !$all && self::extensions(implode(' ', $extensions), '/^(?:cgi|pl|py|fcgi|fpl|php\d*)$/i') === [];
+        $severity = $cgi === true && !$usual ? 'high' : 'medium';
+        $this->flag('CFG-HTACCESS-CGI', $severity, '.htaccess runs files as CGI scripts', $path, 'Webshells use this to run Perl, Python, or shell scripts, often under a made-up extension.', $line, $rule);
+    }
+
+    /** Whether the last Options lines turn a feature on or off, or null when they do not mention it. */
+    private static function option(string $text, string $name): ?bool
+    {
+        $state = null;
+        preg_match_all('/^[ \t]*Options[ \t]+([^\r\n]+)/mi', $text, $lines);
+        foreach ($lines[1] as $line) {
+            foreach (preg_split('/\s+/', strtolower($line), -1, PREG_SPLIT_NO_EMPTY) as $word) {
+                $plain = ltrim($word, '+-');
+                if ($plain === strtolower($name) || $plain === 'all') {
+                    $state = $word[0] !== '-';
+                } elseif ($plain === 'none' || ($plain === 'includesnoexec' && $name === 'Includes')) {
+                    $state = false;
+                }
+            }
+        }
+        return $state;
+    }
+
+    /** Extensions in a handler rule, which may be quoted or lack the dot, except the ones a pattern allows. */
+    private static function extensions(string $list, string $allowed): array
+    {
+        $found = [];
+        foreach (preg_split('/\s+/', $list, -1, PREG_SPLIT_NO_EMPTY) as $entry) {
+            $entry = ltrim(trim($entry, '"\''), '.');
+            if ($entry !== '' && $entry[0] === '#') {
+                break;
+            }
+            if ($entry !== '' && !preg_match($allowed, $entry)) {
+                $found[] = $entry;
+            }
+        }
+        return $found;
     }
 
     /** Spam kits keep their pages in a random folder and send made-up URLs or a fake sitemap there. */

@@ -92,6 +92,8 @@ final class DatabaseAuditor
             $this->progress->update(null, null, 'snippets', true);
             $this->snippets();
         }
+        $this->progress->update(null, null, 'stored code', true);
+        (new StoredCodeAuditor($this->db, $this->prefix, $this->report))->audit();
         if (!empty($this->site->config['MULTISITE']) || $has('blogs')) {
             $this->report->gap('Multisite detected. Version 0.1 audits only the main site tables.');
         }

@@ -27,6 +27,10 @@ final class BehaviorAnalyzer
     const CRAWLERS = '/googlebot|bingbot|yandexbot|baiduspider|slurp|duckduckbot|facebookexternalhit|^(?:google|bing|yandex|baidu)$/i';
     const LOADER_WRAPPERS = '#(?:phar|zip|data|expect|compress\.zlib|compress\.bzip2)://|php://(?:filter|input)#i';
     const MEDIA_PATH = '/\.(?:jpe?g|png|gif|webp|ico|bmp|svg|pdf|zip|mp3|mp4|txt|log|dat|bin)$/i';
+    /** Limits for resolving hidden names, so a hostile file cannot use up memory. */
+    const MAX_FOLD_BYTES = 65536;
+    const MAX_FOLD_TOTAL = 4194304;
+    const MAX_FOLD_DEPTH = 32;
     const SYSTEM_PERSISTENCE = '#authorized_keys|/etc/cron|\.bashrc|\.bash_profile#i';
 
     private $t = [];
@@ -34,6 +38,7 @@ final class BehaviorAnalyzer
     private $lines = [];
     private $hits = [];
     private $liveStrings = [];
+    private $folded = 0;
     private $functions = null;
     private $ownName = null;
     private $menuAdded = [];
@@ -54,6 +59,7 @@ final class BehaviorAnalyzer
         $this->lines = preg_split('/\R/', $code);
         $this->hits = [];
         $this->liveStrings = [];
+        $this->folded = 0;
         $this->functions = null;
         $this->tokenize($code);
 
@@ -153,7 +159,12 @@ final class BehaviorAnalyzer
                     }
                     if ($next === '.=') {
                         $taint[$text] = array_merge($taint[$text] ?? [], $flow);
-                        unset($strings[$text]);
+                        $fold = isset($strings[$text]) ? $this->fold($i + 2, $end) : null;
+                        if ($fold === null || !$this->foldFits(strlen($strings[$text]) + strlen($fold))) {
+                            unset($strings[$text]);
+                        } else {
+                            $strings[$text] .= $fold;
+                        }
                     } else {
                         if ($flow === []) {
                             unset($taint[$text]);
@@ -877,6 +888,10 @@ final class BehaviorAnalyzer
                     }
                     $out += $inherited;
                 }
+                // $f(...) decodes data when $f is known to hold the name of a decoder.
+                if ($this->text($k + 1) === '(' && isset($this->liveStrings[$text], self::DECODERS[strtolower($this->liveStrings[$text])])) {
+                    $out['decoded'] = true;
+                }
                 // An index only selects from an existing array, so it does not taint the value.
                 while ($this->text($k + 1) === '[') {
                     $k = $this->closeOf($k + 1);
@@ -937,13 +952,16 @@ final class BehaviorAnalyzer
         return false;
     }
 
-    /** Evaluates string concatenation and pure decoders on literals, without running scanned code. */
-    private function fold(int $start, int $end): ?string
+    /**
+     * Works out the text of an expression made only of literals, variables with known text, concatenation,
+     * and simple string functions. The functions are reimplemented here, so scanned code never runs.
+     */
+    private function fold(int $start, int $end, int $level = 0): ?string
     {
-        if ($start > $end) {
+        if ($start > $end || $level > self::MAX_FOLD_DEPTH) {
             return null;
         }
-        $out = '';
+        $out = null;
         $depth = 0;
         $part = $start;
         for ($k = $start; $k <= $end + 1; $k++) {
@@ -954,34 +972,56 @@ final class BehaviorAnalyzer
                 $depth--;
             }
             if ($k > $end || ($text === '.' && $depth === 0)) {
-                $piece = $this->foldTerm($part, $k - 1);
-                if ($piece === null) {
+                $piece = $this->foldTerm($part, $k - 1, $level);
+                if ($piece === null || ($out !== null && !$this->foldFits(strlen($out) + strlen($piece)))) {
                     return null;
                 }
-                $out .= $piece;
+                $out = $out === null ? $piece : $out . $piece;
                 $part = $k + 1;
             }
         }
         return $out;
     }
 
-    private function foldTerm(int $start, int $end): ?string
+    private function foldFits(int $bytes): bool
     {
+        if ($bytes > self::MAX_FOLD_BYTES || $this->folded + $bytes > self::MAX_FOLD_TOTAL) {
+            return false;
+        }
+        $this->folded += $bytes;
+        return true;
+    }
+
+    private function foldTerm(int $start, int $end, int $level): ?string
+    {
+        while ($start < $end && $this->text($start) === '@') {
+            $start++;
+        }
         if ($start > $end) {
             return null;
         }
+        [$id, $text] = $this->t[$start];
         if ($start === $end) {
-            return $this->t[$start][0] === T_CONSTANT_ENCAPSED_STRING ? $this->unquote($this->t[$start][1]) : null;
+            return $id === T_CONSTANT_ENCAPSED_STRING ? $this->unquote($text) : ($id === T_VARIABLE ? $this->liveStrings[$text] ?? null : null);
         }
-        $name = $this->name($start);
-        if ($name === null || $this->text($start + 1) !== '(' || $this->closeOf($start + 1) !== $end) {
+        if ($id === 0 && $text === '(' && $this->closeOf($start) === $end) {
+            return $this->fold($start + 1, $end - 1, $level + 1);
+        }
+        $name = $id === T_VARIABLE ? strtolower($this->liveStrings[$text] ?? '') : (string) $this->name($start);
+        if ($name === '' || $this->text($start + 1) !== '(' || $this->closeOf($start + 1) !== $end) {
             return null;
         }
         if ($name === 'chr' && $end === $start + 3 && $this->t[$start + 2][0] === T_LNUMBER) {
             return chr(intval($this->t[$start + 2][1], 0) % 256);
         }
-        $inner = $this->fold($start + 2, $end - 1);
-        if ($inner === null) {
+        if ($name === 'str_replace' || $name === 'str_ireplace') {
+            return $this->foldReplace($this->splitArgs($start + 1, $end), $name === 'str_ireplace', $level);
+        }
+        if (!in_array($name, ['strrev', 'str_rot13', 'base64_decode', 'hex2bin', 'strtolower'], true)) {
+            return null;
+        }
+        $inner = $this->fold($start + 2, $end - 1, $level + 1);
+        if ($inner === null || !$this->foldFits(strlen($inner))) {
             return null;
         }
         switch ($name) {
@@ -995,10 +1035,34 @@ final class BehaviorAnalyzer
             case 'hex2bin':
                 $decoded = ctype_xdigit($inner) && strlen($inner) % 2 === 0 ? hex2bin($inner) : false;
                 return $decoded === false ? null : $decoded;
-            case 'strtolower':
-                return strtolower($inner);
         }
-        return null;
+        return strtolower($inner);
+    }
+
+    /** str_replace("x", "", "bxasxe64") with known text in every argument. */
+    private function foldReplace(array $args, bool $ignoreCase, int $level): ?string
+    {
+        if (count($args) !== 3) {
+            return null;
+        }
+        $known = [];
+        foreach ($args as [$start, $end]) {
+            $value = $this->fold($start, $end, $level + 1);
+            if ($value === null) {
+                return null;
+            }
+            $known[] = $value;
+        }
+        [$search, $replace, $subject] = $known;
+        if ($search === '') {
+            return $this->foldFits(strlen($subject)) ? $subject : null;
+        }
+        // The size is checked first, because a replacement can multiply the length of the text.
+        $count = $ignoreCase ? substr_count(strtolower($subject), strtolower($search)) : substr_count($subject, $search);
+        if (!$this->foldFits(max(strlen($subject), strlen($subject) + $count * (strlen($replace) - strlen($search))))) {
+            return null;
+        }
+        return $ignoreCase ? str_ireplace($search, $replace, $subject) : str_replace($search, $replace, $subject);
     }
 
     private function tokenize(string $code): void

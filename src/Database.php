@@ -13,6 +13,12 @@ abstract class Database
         return $this->run($sql, $params);
     }
 
+    /** SQLite keeps triggers in its own table, so callers must know which server they talk to. */
+    public function isSqlite(): bool
+    {
+        return false;
+    }
+
     abstract protected function run(string $sql, array $params): array;
 
     abstract public function tableExists(string $table): bool;

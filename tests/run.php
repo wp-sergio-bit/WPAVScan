@@ -8,6 +8,7 @@ use WPTriage\ChecksumClient;
 use WPTriage\Cli;
 use WPTriage\CodeAuditor;
 use WPTriage\ConfigAuditor;
+use WPTriage\Database;
 use WPTriage\DatabaseAuditor;
 use WPTriage\Finding;
 use WPTriage\Indicators;
@@ -20,6 +21,7 @@ use WPTriage\Report;
 use WPTriage\Scanner;
 use WPTriage\Site;
 use WPTriage\SqliteDatabase;
+use WPTriage\StoredCodeAuditor;
 use WPTriage\Util;
 use WPTriage\VulnerabilityFeed;
 use WPTriage\WeakSignalAnalyzer;
@@ -55,6 +57,43 @@ final class FakeClient extends ChecksumClient
     public function theme(string $slug, string $version): array
     {
         return isset($this->themeFiles[$slug]) ? ['status' => self::OK, 'files' => $this->themeFiles[$slug]] : ['status' => self::MISSING];
+    }
+}
+
+/** Answers information_schema queries for a database named my_site. */
+final class FakeMysql extends Database
+{
+    private $rows;
+    private $privileges;
+    private $fail;
+
+    public function __construct(array $rows, array $privileges, string $fail)
+    {
+        $this->rows = $rows;
+        $this->privileges = $privileges;
+        $this->fail = $fail;
+    }
+
+    public function tableExists(string $table): bool
+    {
+        return true;
+    }
+
+    protected function run(string $sql, array $params): array
+    {
+        if (strpos($sql, 'CURRENT_USER()') !== false) {
+            return [['account' => 'us@er@localhost', 'db_name' => 'my_site']];
+        }
+        preg_match('/information_schema\.(\w+)/', $sql, $m);
+        if ($m[1] === $this->fail) {
+            throw new \RuntimeException('denied');
+        }
+        if ($m[1] === 'SCHEMA_PRIVILEGES' && $params === ["'us@er'@'localhost'"]) {
+            return array_map(function ($p) {
+                return ['privilege' => $p[0], 'pattern' => $p[1]];
+            }, $this->privileges);
+        }
+        return $this->rows[$m[1]] ?? [];
     }
 }
 
@@ -1069,6 +1108,167 @@ check('--paranoid and --audit-code reach the scan', ($paranoidData['stats']['lev
 removeTree($site3);
 removeTree($yaraBin);
 removeTree($yaraWork);
+
+// Hidden payloads: names of decoders and functions built from known text
+$payloads = [
+    'str_ireplace name' => ['<?php $f = str_ireplace("y", "", "ybyaysYey6y4y_ydyeycyoyde"); $d = "ZWNobyAxOw=="; eval($f($d));', 'BEH-EVAL-PAYLOAD', 'critical'],
+    'nested variable decoders' => ['<?php $r = "st"."r_r"."ot13"; $z = $r("tmvasyngr"); $b = $r("onfr64_qrpbqr"); eval($z($b("eA==")));', 'BEH-EVAL-PAYLOAD', 'critical'],
+    'joined variables' => ['<?php $a = "base"; $b = "64_dec"; $f = $a . $b . "ode"; eval($f("eA=="));', 'BEH-EVAL-PAYLOAD', 'critical'],
+    'appended name' => ['<?php $f = "gzin"; $f .= "flate"; $x = $f("eA=="); eval($x);', 'BEH-EVAL-PAYLOAD', 'critical'],
+    'str_replace command' => ['<?php $f = str_replace("#", "", "s#y#s#t#e#m"); $f("id");', 'BEH-DYNAMIC-CALL', 'high'],
+];
+foreach ($payloads as $name => [$code, $rule, $severity]) {
+    check("resolves {$name}", severityOf($analyzer->analyze($code), $rule) === $severity);
+}
+$plain = [
+    'template eval' => ['<?php $t = str_replace("{x}", "1", "return {x};"); eval($t);', 'BEH-EVAL-PAYLOAD'],
+    'formatter in a variable' => ['<?php $f = "number_format"; eval($f(1));', 'BEH-EVAL-PAYLOAD'],
+    'decoder name replaced later' => ['<?php $f = "base64_decode"; $f = pick(); eval($f("x"));', 'BEH-EVAL-PAYLOAD'],
+    'name from another function' => ['<?php function a() { $f = "base64_decode"; } function b($f) { eval($f("x")); }', 'BEH-EVAL-PAYLOAD'],
+    'ordinary replacement' => ['<?php $f = str_replace("-", "_", "my-callback"); $f("id");', 'BEH-DYNAMIC-CALL'],
+];
+foreach ($plain as $name => [$code, $rule]) {
+    check("quiet on {$name}", severityOf($analyzer->analyze($code), $rule) === null);
+}
+// Without limits, each of these would need gigabytes of memory.
+if (function_exists('memory_reset_peak')) {
+    memory_reset_peak();
+}
+$before = memory_get_peak_usage();
+$analyzer->analyze('<?php $a = "' . str_repeat('x', 60000) . '"; $b = str_replace("x", $a, $a);' . str_repeat(' $a = $a . $a;', 200));
+$many = '<?php $a = "' . str_repeat('x', 30000) . '";';
+for ($n = 0; $n < 20000; $n++) {
+    $many .= " \$v{$n} = \$a . \$a;";
+}
+$analyzer->analyze($many . ' $c = ' . str_repeat('strrev(', 500) . '"a"' . str_repeat(')', 500) . ';');
+check('resolving names has a memory limit', memory_get_peak_usage() - $before < 200 * 1048576);
+
+// PHP under other extensions, server handlers, and scripts in uploads
+$hidden = sys_get_temp_dir() . '/wptriage-hidden-' . bin2hex(random_bytes(4));
+mkdir($hidden);
+$versionH = "<?php\n\$wp_version = '6.0.1';\n";
+$clientH = new FakeClient();
+$clientH->coreFiles['wp-includes/version.php'] = ['md5' => [md5($versionH)]];
+put($hidden, 'wp-includes/version.php', $versionH);
+$jpeg = "\xFF\xD8\xFF\xE0" . str_repeat("\x00\x91<?\x02\x80", 50);
+$xmp = "\xFF\xD8\xFF\xE1<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0\"?><x:xmpmeta/><?xpacket end=\"w\"?>";
+$shellH = '<?php eval($_POST["x"]);';
+$pluginH = 'wp-content/plugins/h/';
+put($hidden, $pluginH . 'h.php', "<?php\n/* Plugin Name: H\n * Version: 1.0 */\n");
+$badHidden = [
+    $pluginH . 'a.css' => ["body{}\n" . $shellH, 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.zip' => [$shellH, 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.js' => ["var a;\n" . $shellH, 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.woff' => ["\x00\x01" . '<?=`$_GET[1]`?>', 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.ico' => ["\x00\x00\x01\x00" . '<?=eval($_POST["x"]);?>', 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.txt' => ["one\ntwo\n<?eval(\$_POST['x']);", 'INV-HIDDEN-PHP'],
+    $pluginH . 'a.png' => ["\x89PNG\r\n" . '<?=system($_GET["c"]);?>', 'INV-POLYGLOT'],
+    'wp-content/uploads/s.jpg' => [$jpeg . "\n" . '<?= system($_GET["c"]); ?>' . $jpeg, 'INV-POLYGLOT'],
+    'wp-content/uploads/s.txt' => ['<? eval($_POST["x"]);', 'INV-PHP-IN-MEDIA'],
+    'wp-content/uploads/ssi.shtml' => ["<html>\n<!--#exec cmd=\"id\" -->", 'INV-SCRIPT-IN-UPLOADS'],
+    'wp-content/uploads/b/.htaccess' => ["Options +ExecCGI\nAddHandler cgi-script .alfa\n", 'CFG-HTACCESS-CGI'],
+    'wp-content/uploads/c/.htaccess' => ["Options FollowSymLinks ExecCGI\nSetHandler \"cgi-script\"\n", 'CFG-HTACCESS-CGI'],
+    'wp-content/uploads/d/.htaccess' => ["Options +Includes\nAddHandler server-parsed .jpg\n", 'CFG-HTACCESS-SSI'],
+    'wp-content/uploads/e/.htaccess' => ["SetHandler application/x-httpd-php\n", 'CFG-HTACCESS-HANDLER'],
+    'wp-content/uploads/f/.htaccess' => ["<FilesMatch \".*\">\nForceType application/x-httpd-php\n</FilesMatch>\n", 'CFG-HTACCESS-HANDLER'],
+];
+$mediumHidden = [
+    'wp-content/uploads/run.pl' => ["print 1;\n", 'INV-SCRIPT-IN-UPLOADS'],
+    'wp-content/uploads/sym.alfa' => ["#!/usr/bin/perl\nprint 1;\n", 'INV-SCRIPT-IN-UPLOADS'],
+    'wp-content/uploads/g/.htaccess' => ["AddHandler application/x-httpd-php .alfa\n", 'CFG-HTACCESS-HANDLER'],
+    'wp-content/uploads/h/.htaccess' => ["AddHandler cgi-script .pl\nOptions -Indexes\n", 'CFG-HTACCESS-CGI'],
+];
+$goodHidden = [
+    $pluginH . 'b.css' => 'a{background:url("data:image/svg+xml,<?xml version=\'1.0\'?><svg/>")}',
+    $pluginH . 'b.js' => 'var demo = "<?php echo 1; ?>", tag = "<?= $title ?>";',
+    $pluginH . 'b.zip' => "PK\x03\x04" . $shellH,
+    $pluginH . 'b.sql' => "INSERT INTO wp_posts VALUES ('" . $shellH . "');",
+    $pluginH . 'b.tpl' => '<h1><?= $title ?></h1>',
+    $pluginH . 'b.png' => "\x89PNG\r\n" . $xmp,
+    'wp-content/uploads/ok.jpg' => $xmp . $jpeg,
+    $pluginH . 'b.ttf' => "\x00\x01<? readable" . ' $O00O_O_ $O_OO0O_ $OOO0_O_' . "\x00\x02",
+    'wp-content/uploads/ok.svg' => '<?xml version="1.0" encoding="UTF-8"?><svg/>',
+    'wp-content/uploads/ok.txt' => 'Use <? echo 1; ?> for short tags.',
+    'wp-content/uploads/i/.htaccess' => "Options -ExecCGI\nAddHandler cgi-script .php .pl .py .jsp .asp .sh .cgi\n",
+    'wp-content/uploads/j/.htaccess' => "<FilesMatch \"\\.php$\">\nSetHandler \"proxy:unix:/run/php-fpm.sock|fcgi://localhost\"\n</FilesMatch>\n",
+    'wp-content/uploads/k/.htaccess' => "<IfModule mime_module>\n  AddHandler application/x-httpd-ea-php81___lsphp .php .php8 .phtml\n</IfModule>\n",
+    'wp-content/uploads/l/.htaccess' => "Options +ExecCGI\nAddHandler fcgid-script .php\n",
+    'wp-content/uploads/m/.htaccess' => "<If \"%{REQUEST_URI} =~ m#\\.php$#\">\nSetHandler application/x-httpd-php\n</If>\n",
+    'wp-content/uploads/n/.htaccess' => "SetHandler none\nOptions None\n",
+];
+foreach ($badHidden + $mediumHidden as $path => [$content]) {
+    put($hidden, $path, $content);
+}
+foreach ($goodHidden as $path => $content) {
+    put($hidden, $path, $content);
+}
+$scanHidden = function (int $level) use ($hidden, $clientH, $indicators): array {
+    $options = new Options();
+    $options->level = $level;
+    $found = [];
+    foreach ((new Scanner($clientH, $indicators, null, null, null, $options))->scan(Site::detect($hidden), null)->findings() as $finding) {
+        $found[$finding->path][$finding->rule] = $finding;
+    }
+    return $found;
+};
+$foundH = $scanHidden(1);
+foreach ($badHidden as $path => [, $rule]) {
+    check("hidden code: {$rule} at {$path}", isset($foundH[$path][$rule]) && $foundH[$path][$rule]->rank() >= 3);
+}
+foreach ($mediumHidden as $path => [, $rule]) {
+    check("hidden code: {$rule} at {$path} is medium", isset($foundH[$path][$rule]) && $foundH[$path][$rule]->severity === 'medium');
+}
+foreach ($goodHidden as $path => $content) {
+    check("hidden code: quiet on {$path}", !isset($foundH[$path]));
+}
+check('short-tag code keeps its line number', $foundH[$pluginH . 'a.txt']['BEH-CODE-EXEC']->line === 3);
+check('a .zip that is not an archive is still read at level 3', isset($scanHidden(3)[$pluginH . 'a.zip']['INV-HIDDEN-PHP']));
+removeTree($hidden);
+
+// Code stored in the database
+$storedCode = function (array $rows, array $privileges, string $fail = ''): Report {
+    $report = new Report();
+    (new StoredCodeAuditor(new FakeMysql($rows, $privileges, $fail), 'wp_', $report))->audit();
+    return $report;
+};
+$severities = function (Report $report): array {
+    $found = [];
+    foreach ($report->findings() as $finding) {
+        $found[$finding->path] = $finding->rule . ' ' . $finding->severity;
+    }
+    ksort($found);
+    return $found;
+};
+$allRights = [['TRIGGER', 'my\_site'], ['EVENT', 'my%'], ['EXECUTE', 'my_site']];
+$stored = $storedCode([
+    'TRIGGERS' => [
+        ['name' => 'after_c', 'tbl_name' => 'wp_comments', 'timing' => 'AFTER', 'action' => 'INSERT', 'body' => "BEGIN IF NEW.comment_content LIKE '%SECRET-key%' THEN INSERT INTO `wp_users` (user_login, user_pass) VALUES ('SECRET-admin', \"SECRET-\\\"hash\"); END IF; END"],
+        ['name' => 'opt', 'tbl_name' => 'wp_options', 'timing' => 'BEFORE', 'action' => 'UPDATE', 'body' => 'SET NEW.option_value = OLD.option_value'],
+        ['name' => 'stock', 'tbl_name' => 'shop_items', 'timing' => 'AFTER', 'action' => 'INSERT', 'body' => 'UPDATE shop_total SET n = n + 1'],
+    ],
+    'EVENTS' => [['name' => 'back', 'state' => 'ENABLED', 'body' => 'UPDATE wp_2_options SET option_value = 0x534543524554'], ['name' => 'tidy', 'state' => 'ENABLED', 'body' => 'DELETE FROM shop_log']],
+    'ROUTINES' => [['name' => 'add', 'state' => 'PROCEDURE', 'body' => 'INSERT INTO wp_usermeta VALUES (1)'], ['name' => 'total', 'state' => 'FUNCTION', 'body' => 'RETURN (SELECT COUNT(*) FROM wp_users)']],
+], $allRights);
+check('finds stored database code', $severities($stored) === ['db:event/back' => 'DB-EVENT high', 'db:event/tidy' => 'DB-EVENT medium', 'db:routine/add' => 'DB-ROUTINE high', 'db:routine/total' => 'DB-ROUTINE low',
+    'db:trigger/after_c' => 'DB-TRIGGER high', 'db:trigger/opt' => 'DB-TRIGGER high', 'db:trigger/stock' => 'DB-TRIGGER medium']);
+$storedText = json_encode(array_map(function ($f) {
+    return $f->toArray();
+}, $stored->findings()));
+check('stored code hides quoted text', strpos($storedText, 'SECRET') === false && strpos($storedText, '0x53') === false && strpos($storedText, 'INSERT INTO `wp_users`') !== false);
+$none = $storedCode([], $allRights);
+check('database without stored code is quiet', $none->findings() === [] && $none->gaps === []);
+check('missing database privileges are gaps', count($storedCode([], [['SELECT', 'my\_site'], ['TRIGGER', 'other']])->gaps) === 3);
+check('failed trigger query is a gap', strpos(implode(' ', $storedCode([], $allRights, 'TRIGGERS')->gaps), 'triggers could not be checked') !== false);
+$dbTrigger = sys_get_temp_dir() . '/wptriage-trigger-' . bin2hex(random_bytes(4)) . '.sqlite';
+$pdoTrigger = new \PDO('sqlite:' . $dbTrigger);
+$pdoTrigger->exec('CREATE TABLE wp_users (ID INTEGER PRIMARY KEY, t TEXT); CREATE TABLE wp_comments (id INTEGER)');
+$pdoTrigger->exec("CREATE TRIGGER stamp AFTER UPDATE ON wp_users FOR EACH ROW BEGIN UPDATE wp_users SET t = CURRENT_TIMESTAMP WHERE rowid = NEW.rowid; END");
+$pdoTrigger->exec("CREATE TRIGGER evil AFTER INSERT ON wp_comments BEGIN INSERT INTO wp_users (t) VALUES ('x'); END");
+$pdoTrigger = null;
+$sqliteReport = new Report();
+(new StoredCodeAuditor(new SqliteDatabase($dbTrigger), 'wp_', $sqliteReport))->audit();
+check('finds SQLite triggers', $severities($sqliteReport) === ['db:trigger/evil' => 'DB-TRIGGER high'] && $sqliteReport->gaps === []);
+unlink($dbTrigger);
 
 echo "{$passed} passed, " . count($failed) . " failed\n";
 foreach ($failed as $name) {

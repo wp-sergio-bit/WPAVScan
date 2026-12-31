@@ -16,6 +16,11 @@ final class SqliteDatabase extends Database
         $this->pdo->exec('PRAGMA query_only = ON');
     }
 
+    public function isSqlite(): bool
+    {
+        return true;
+    }
+
     protected function run(string $sql, array $params): array
     {
         $stmt = $this->pdo->prepare($sql);

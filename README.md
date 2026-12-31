@@ -77,14 +77,14 @@ Keep the tool and its reports outside the site. wptriage refuses to write a repo
 | Layer | Examples |
 | --- | --- |
 | Integrity | Modified, missing, or extra core files. Plugins via official checksums. Themes via official release zips. |
-| Unverified code | PHP in uploads and unknown folders, PHP under non-PHP names, doorway pages, double extensions, hidden files, MU-plugins, drop-ins, image/PHP polyglots, core-name typosquats, quarantined files, plugins that pretend to be part of WordPress. |
-| Server config | `.htaccess` handlers that run images as PHP, malware lockout rules, source disclosure, symlink browsing, `DirectoryIndex` hijacks, weakened `php.ini` settings, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rewrite rules that send spam URLs to a hidden folder, rogue sitemaps and `robots.txt`, HTML pages that redirect to another site at once. |
+| Unverified code | PHP in uploads and unknown folders, PHP under non-PHP names (including styles, fake archives, and short open tags), Perl, Python, shell, and server-side include files in uploads, doorway pages, double extensions, hidden files, MU-plugins, drop-ins, image/PHP polyglots, core-name typosquats, quarantined files, plugins that pretend to be part of WordPress. |
+| Server config | `.htaccess` handlers that run images or every file as PHP, or run files as CGI scripts or server-side includes, malware lockout rules, source disclosure, symlink browsing, `DirectoryIndex` hijacks, weakened `php.ini` settings, `auto_prepend_file`, code after `wp-settings.php` in `wp-config.php`, rewrite rules that send spam URLs to a hidden folder, rogue sitemaps and `robots.txt`, HTML pages that redirect to another site at once. |
 | Exposed files | Downloadable `debug.log`, SQL dumps, `wp-config.php` copies, and Duplicator logs, plus leftover installers, `searchreplacedb2.php`, and `emergency.php`. Their contents are never quoted. |
-| Behavior | Request data reaching `eval`, commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, stream-wrapper loaders, scripts that download code over themselves, and plugins that hide their own settings page. |
+| Behavior | Hidden or request data reaching `eval`, even when the decoder's name is itself disguised. Request data reaching commands, includes, callbacks, or `unserialize`. Auto-login backdoors, cloaking, open REST and AJAX endpoints, password theft, mass mailers, SSH and cron persistence, stream-wrapper loaders, scripts that download code over themselves, and plugins that hide their own settings page. |
 | Obfuscation | Any code written to hide itself: character-by-character strings, escaped text, generated names, indexed calls, split or packed data, and `goto` scrambling. |
 | Attacker tools | Recognized by capability, not name: web file managers, uploaders, credential harvesters, droppers, secret-token backdoors, self-deleting scripts, and forged file dates. |
 | JavaScript | Card skimmers, miners, hidden loaders or redirects, shuffled word lists, and obfuscated code added to the end of normal scripts. |
-| Database | Privileged and recent accounts, application passwords, active sessions, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, metadata, comments, cron, and snippets, plus spam content and hidden links. |
+| Database | Privileged and recent accounts, application passwords, active sessions, escalated roles, risky default role, tampered URLs, malicious active plugin paths, payloads in options, posts, metadata, comments, cron, and snippets, plus spam content and hidden links. Triggers, events, and routines stored in the database, which can bring back a deleted admin account. |
 | Known vulnerabilities | Installed core, plugin, and theme versions matched locally against the Wordfence Intelligence feed. Optional. |
 | Vulnerable code | Request data reaching SQL, file reads, writes, and deletes, uploads, includes, or option names, and missing permission checks. Optional, with `--audit-code`. |
 | YARA | Webshell rules run by an installed YARA program. Optional, with `--yara`. |
@@ -174,17 +174,20 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 - `wp-config.php` is treated as untrusted. Only literal values are read, non-local database hosts need explicit approval, and `LOAD DATA LOCAL` is disabled.
 - Database access uses a read-only transaction, and the client accepts only single `SELECT` statements.
 - Serialized data is decoded with classes disabled.
+- Hidden function names are worked out with a few built-in text functions and strict size limits. Decoded code is never run.
 - Secrets such as application password hashes and session tokens never appear in reports.
 - Terminal escape sequences in file names and evidence are stripped.
 
 ## Known limitations
 
-> **Status: v0.1, early release.** The MySQL connection has been tested on MySQL 5.7 only. Treat findings as leads for an investigator, and treat a quiet result as "nothing found", not "clean".
+> **Status: v0.1, early release.** The MySQL connection has been tested on MySQL 5.7, and the check for stored database code on MariaDB 11.8. Treat findings as leads for an investigator, and treat a quiet result as "nothing found", not "clean".
 
 - Premium and custom code has no public reference, so it can only be checked by behavior.
 - Malware checks follow data within one function only. `--audit-code` also follows it between functions and files, but not through hooks with computed names, and it cannot judge custom token or signature checks.
 - At level 1, JavaScript and other non-PHP files over 5 MB are skipped without a notice. Level 3 reads them.
 - Archives in rar, 7z, bz2, and xz format, and archives inside archives, are not opened. Level 3 reports this as a gap.
+- Real archives with PHP inside are normal, so only level 3 looks into them. A `.sql` file counts as hidden PHP only when it starts with PHP.
+- The database user needs the `TRIGGER`, `EVENT`, and `EXECUTE` privileges to see stored code. Without them, the report says so and the scan counts as incomplete.
 - Determined attackers can write code that static analysis will not catch.
 - Core checksums from WordPress.org are MD5.
 - Multisite audits cover only the main site tables.

@@ -4,7 +4,8 @@ namespace WPTriage;
 
 /**
  * Flags code written to hide what it does, whatever that turns out to be.
- * Works on tokens from BehaviorAnalyzer. Scanned code is never executed or decoded into code.
+ * Works on tokens from BehaviorAnalyzer. Scanned code is never executed.
+ * BehaviorAnalyzer resolves hidden function names, and this class only looks at how the code is written.
  */
 final class ObfuscationAnalyzer
 {

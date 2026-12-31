@@ -182,7 +182,7 @@ final class Scanner
             if (isset($verified[$path])) {
                 continue;
             }
-            if ($weak !== null && preg_match(ArchiveScanner::TYPES, $path)) {
+            if ($weak !== null && preg_match(ArchiveScanner::TYPES, $path) && HiddenPhp::isArchive((string) Util::read($file['abs'], 512))) {
                 $this->archive($analyzer, $js, $path, $file, $report);
                 continue;
             }
@@ -199,6 +199,7 @@ final class Scanner
                     $report->stats['js_analyzed']++;
                     $this->indicators->matchContent($path, $code, $report);
                     $this->addHits($js->analyze($code), 'javascript', $path, $referenced, $report);
+                    $this->hiddenCode($analyzer, $path, $file, $referenced, $report, $code);
                     if ($weak !== null) {
                         $this->addHits($weak->js($code), 'weak-signal', $path, $referenced, $report);
                     }
@@ -238,8 +239,11 @@ final class Scanner
         $isJs = (bool) preg_match('/\.m?js$/i', $path);
         $isPhp = Util::isExecutable($path);
         $extension = strtolower((string) pathinfo($path, PATHINFO_EXTENSION));
-        if (!$isJs && !$isPhp && isset(self::NOT_CODE[$extension]) && strpos($path, 'wp-content/uploads/') !== 0) {
-            return;
+        if (!$isJs && !$isPhp && isset(self::NOT_CODE[$extension])) {
+            $head = (string) Util::read($file['abs'], 512);
+            if (HiddenPhp::isArchive($head) || HiddenPhp::isDump($path, $head)) {
+                return;
+            }
         }
         if ($isPhp) {
             $report->add(new Finding('INV-LARGE-CODE', 'medium', 'inventory', 'Unusually large code file', $path, null, $file['size'] . ' bytes', 'It was analyzed in pieces, so review it manually as well.'));
@@ -255,13 +259,12 @@ final class Scanner
             } elseif ($isPhp) {
                 $hits = array_merge($analyzer->analyze(($piece['php'] ? '<?php ' : '') . $data, $path), $js->embedded($data));
             } else {
-                $at = stripos($data, '<?php');
-                if ($at === false) {
+                $found = HiddenPhp::find($data);
+                if ($found === null) {
                     continue;
                 }
-                $hits = $this->serious($analyzer->analyze(substr($data, $at), $path));
-                $piece['line'] += substr_count($data, "\n", 0, $at);
-                if ($hits === [] && (isset(self::DOCUMENT[$extension]) || isset(self::NOT_CODE[$extension]))) {
+                $hits = HiddenPhp::serious(HiddenPhp::analyze($analyzer, $found, $path));
+                if ($hits === [] && (!$found['full'] || isset(self::DOCUMENT[$extension]) || isset(self::NOT_CODE[$extension]))) {
                     continue;
                 }
                 $report->add(new Finding('INV-HIDDEN-PHP', $hits === [] ? 'medium' : 'high', 'inventory', 'PHP code stored under a non-PHP file name', $path, null, null,
@@ -273,13 +276,6 @@ final class Scanner
             $this->addHits($hits, $isJs ? 'javascript' : 'behavior', $path, $referenced, $report);
         }
         $report->stats[$isJs ? 'js_analyzed' : 'analyzed']++;
-    }
-
-    private function serious(array $hits): array
-    {
-        return array_values(array_filter($hits, function (array $hit) {
-            return Finding::SEVERITIES[$hit['severity']] >= Finding::SEVERITIES['high'];
-        }));
     }
 
     /**
@@ -299,8 +295,8 @@ final class Scanner
             } elseif (Util::isExecutable($name)) {
                 $report->stats['analyzed']++;
                 $hits = array_merge($analyzer->analyze($data, $name), $js->embedded($data));
-            } elseif (stripos($data, '<?php') !== false) {
-                $hits = $this->serious($analyzer->analyze($data, $name));
+            } elseif (!HiddenPhp::isDump($name, substr($data, 0, 512)) && ($found = HiddenPhp::find($data)) !== null) {
+                $hits = HiddenPhp::serious(HiddenPhp::analyze($analyzer, $found, $name));
             } else {
                 return;
             }
@@ -315,25 +311,34 @@ final class Scanner
     }
 
     /** PHP stored under another extension can still be run by an include or a handler rule. */
-    private function hiddenCode(BehaviorAnalyzer $analyzer, string $path, array $file, array $referenced, Report $report): void
+    private function hiddenCode(BehaviorAnalyzer $analyzer, string $path, array $file, array $referenced, Report $report, ?string $data = null): void
     {
         $extension = strtolower((string) pathinfo($path, PATHINFO_EXTENSION));
-        if (strpos($path, 'wp-content/uploads/') === 0 || isset(self::NOT_CODE[$extension]) || $file['size'] > Util::MAX_FILE_BYTES || $file['size'] === 0) {
+        // InventoryScanner covers uploads, where any PHP is wrong.
+        if (strpos($path, 'wp-content/uploads/') === 0 || $file['size'] > Util::MAX_FILE_BYTES || $file['size'] === 0) {
             return;
         }
-        $data = Util::read($file['abs']);
-        if ($data === null || stripos($data, '<?php') === false) {
+        $notCode = isset(self::NOT_CODE[$extension]);
+        if ($notCode && $data === null) {
+            $head = (string) Util::read($file['abs'], 512);
+            if (HiddenPhp::isArchive($head) || HiddenPhp::isDump($path, $head)) {
+                return;
+            }
+        }
+        $data = $data ?? Util::read($file['abs']);
+        $found = $data === null ? null : HiddenPhp::find($data);
+        if ($found === null) {
             return;
         }
-        $hits = $analyzer->analyze($data, $path);
+        $hits = HiddenPhp::analyze($analyzer, $found, $path);
         $root = Util::referenceRoot($path);
         $serious = false;
         foreach ($hits as $hit) {
             $severity = $this->severity($hit, $root, $referenced);
             $serious = $serious || Finding::SEVERITIES[$severity] >= Finding::SEVERITIES['high'];
         }
-        // Documentation often shows PHP examples, so those formats need a serious finding too.
-        $document = isset(self::DOCUMENT[$extension]) || strncmp($data, '#!', 2) === 0 || (bool) preg_match('/(?:[._]example|[._]sample|\.phpt)$/i', $path);
+        // Documentation often shows PHP examples, and styles and scripts can quote a tag, so those need a serious finding too.
+        $document = !$found['full'] || $notCode || isset(self::DOCUMENT[$extension]) || strncmp($data, '#!', 2) === 0 || (bool) preg_match('/(?:[._]example|[._]sample|\.phpt)$/i', $path);
         if ($serious || !$document) {
             $this->addHits($hits, 'behavior', $path, $referenced, $report);
             $report->add(new Finding('INV-HIDDEN-PHP', $serious ? 'high' : 'medium', 'inventory', 'PHP code stored under a non-PHP file name', $path, null, null,

@@ -180,7 +180,7 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 
 ## Known limitations
 
-> **Status: v0.1, early release.** The MySQL connection has been tested on MySQL 5.7, and the check for stored database code on MariaDB 11.8. Treat findings as leads for an investigator, and treat a quiet result as "nothing found", not "clean".
+> **Status: v0.2, early release.** The MySQL connection has been tested on MySQL 5.7, and the check for stored database code on MariaDB 11.8. Treat findings as leads for an investigator, and treat a quiet result as "nothing found", not "clean".
 
 - Premium and custom code has no public reference, so it can only be checked by behavior.
 - Malware checks follow data within one function only. `--audit-code` also follows it between functions and files, but not through hooks with computed names, and it cannot judge custom token or signature checks.

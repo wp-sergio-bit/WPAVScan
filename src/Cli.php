@@ -4,7 +4,7 @@ namespace WPTriage;
 
 final class Cli
 {
-    const VERSION = '0.1.0';
+    const VERSION = '0.2.0';
 
     const USAGE = <<<'TXT'
 wptriage: read-only WordPress compromise triage

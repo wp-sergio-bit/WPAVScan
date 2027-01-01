@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 final class MysqlDatabase extends Database
 {

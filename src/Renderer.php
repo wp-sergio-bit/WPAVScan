@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 final class Renderer
 {
@@ -21,7 +21,7 @@ final class Renderer
         $site = $report->site;
         $stats = $report->stats;
         $out = [];
-        $out[] = $this->paint('1', 'wptriage ' . Cli::VERSION) . '  ' . Util::clean((string) $site['root'], 200);
+        $out[] = $this->paint('1', 'WPAVScan ' . Cli::VERSION) . '  ' . Util::clean((string) $site['root'], 200);
         $out[] = 'WordPress ' . Util::clean((string) $site['wordpress'], 40) . ' (' . Util::clean((string) $site['locale'], 20) . "), {$site['plugins']} plugins, {$site['themes']} themes";
         $out[] = '';
 

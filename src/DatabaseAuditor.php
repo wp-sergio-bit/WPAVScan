@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Reads tables directly, so filters planted in PHP cannot hide accounts or settings. */
 final class DatabaseAuditor

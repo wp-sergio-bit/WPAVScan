@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Checks spots that survive a core reinstall: wp-config.php, robots.txt, static sitemaps, and static pages. */
 final class ConfigAuditor

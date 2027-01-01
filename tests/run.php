@@ -1,33 +1,33 @@
 <?php
 // Dependency-free test runner. Samples are inert strings: they are parsed, never included or executed.
 
-namespace WPTriage\Tests;
+namespace WPAVScan\Tests;
 
-use WPTriage\BehaviorAnalyzer;
-use WPTriage\ChecksumClient;
-use WPTriage\Cli;
-use WPTriage\CodeAuditor;
-use WPTriage\ConfigAuditor;
-use WPTriage\DatabaseAuditor;
-use WPTriage\Finding;
-use WPTriage\Indicators;
-use WPTriage\JsAnalyzer;
-use WPTriage\MysqlDatabase;
-use WPTriage\Options;
-use WPTriage\Progress;
-use WPTriage\Renderer;
-use WPTriage\Report;
-use WPTriage\Scanner;
-use WPTriage\Site;
-use WPTriage\SqliteDatabase;
-use WPTriage\Util;
-use WPTriage\VulnerabilityFeed;
-use WPTriage\WeakSignalAnalyzer;
-use WPTriage\YaraScanner;
+use WPAVScan\BehaviorAnalyzer;
+use WPAVScan\ChecksumClient;
+use WPAVScan\Cli;
+use WPAVScan\CodeAuditor;
+use WPAVScan\ConfigAuditor;
+use WPAVScan\DatabaseAuditor;
+use WPAVScan\Finding;
+use WPAVScan\Indicators;
+use WPAVScan\JsAnalyzer;
+use WPAVScan\MysqlDatabase;
+use WPAVScan\Options;
+use WPAVScan\Progress;
+use WPAVScan\Renderer;
+use WPAVScan\Report;
+use WPAVScan\Scanner;
+use WPAVScan\Site;
+use WPAVScan\SqliteDatabase;
+use WPAVScan\Util;
+use WPAVScan\VulnerabilityFeed;
+use WPAVScan\WeakSignalAnalyzer;
+use WPAVScan\YaraScanner;
 
 error_reporting(E_ALL);
 spl_autoload_register(function ($class) {
-    if (strpos($class, 'WPTriage\\') === 0 && strpos($class, 'Tests') === false) {
+    if (strpos($class, 'WPAVScan\\') === 0 && strpos($class, 'Tests') === false) {
         require dirname(__DIR__) . '/src/' . substr($class, 9) . '.php';
     }
 });
@@ -225,7 +225,7 @@ check('explicit socket has no fallback', count(MysqlDatabase::routes(MysqlDataba
 check('remote host has no fallback', count(MysqlDatabase::routes(MysqlDatabase::parseHost('db.example.invalid'), ['/other.sock'])) === 1);
 
 // End-to-end on a synthetic site
-$root = sys_get_temp_dir() . '/wptriage-test-' . bin2hex(random_bytes(4));
+$root = sys_get_temp_dir() . '/wpavscan-test-' . bin2hex(random_bytes(4));
 mkdir($root);
 $clean = [
     'index.php' => "<?php echo 'front';\n",
@@ -533,7 +533,7 @@ check('guard cannot hide a short tag', !Util::isGuardedData("<?php exit; ?>x<? s
 check('strips a raw C1 byte', strpos(Util::clean("a\x9B31mb"), "\x9B") === false);
 check('keeps valid UTF-8', Util::clean('Résumé ě') === 'Résumé ě');
 check('truncation keeps UTF-8 valid', (bool) preg_match('//u', Util::clean(str_repeat('é', 50), 21)));
-check('finding titles are sanitized', strpos((new \WPTriage\Finding('X', 'low', 'x', "role\033[2J", 'p'))->title, "\033") === false);
+check('finding titles are sanitized', strpos((new \WPAVScan\Finding('X', 'low', 'x', "role\033[2J", 'p'))->title, "\033") === false);
 $gapClean = new Report();
 $gapClean->gap("bad\033[2Jversion");
 check('gaps are sanitized', strpos($gapClean->gaps[0], "\033") === false);
@@ -631,7 +631,7 @@ check('js stored redirect', in_array('JS-HIDDEN-REDIRECT', $jsRules('window.stop
 check('js char-code text', in_array('OBFUSCATED-JS-CHARCODES', $jsRules('var u=String.fromCharCode(104,116,116,112,115,58,47,47,101,118,105,108,46,116,101,115,116);'), true));
 check('js app redirect is quiet', $jsRules('if (u) { location.href = decodeURIComponent(u); }') === []);
 
-$site3 = sys_get_temp_dir() . '/wptriage-test3-' . bin2hex(random_bytes(4));
+$site3 = sys_get_temp_dir() . '/wpavscan-test3-' . bin2hex(random_bytes(4));
 mkdir($site3);
 $client3 = new FakeClient();
 $version3 = "<?php\n\$wp_version = '6.0.1';\n";
@@ -678,7 +678,7 @@ check('cli tool is quiet', !isset($found3['INV-HIDDEN-PHP']['wp-content/themes/t
 removeTree($site3);
 
 // Phases 3-7 end to end
-$site2 = sys_get_temp_dir() . '/wptriage-test2-' . bin2hex(random_bytes(4));
+$site2 = sys_get_temp_dir() . '/wpavscan-test2-' . bin2hex(random_bytes(4));
 mkdir($site2);
 $client2 = new FakeClient();
 $coreClean = ['wp-includes/version.php' => "<?php\n\$wp_version = '6.0.1';\n", 'wp-includes/user.php' => "<?php function login(\$u) { wp_set_auth_cookie(\$u); }\n"];
@@ -867,7 +867,7 @@ foreach (Util::windows($pieces, 1000000, 8192, 1024) as $piece) {
 check('large files are read in pieces with correct lines', $count > 3 && $seenLine === 4002);
 unlink($pieces);
 
-$site3 = sys_get_temp_dir() . '/wptriage-test3-' . getmypid();
+$site3 = sys_get_temp_dir() . '/wpavscan-test3-' . getmypid();
 $shell = '<?php eval($_POST["x"]);';
 put($site3, 'wp-includes/version.php', "<?php\n\$wp_version = '7.1';\n");
 put($site3, 'wp-config.php', "<?php\ndefine('DB_PASSWORD', 'SECRET-DB'); define('WP_HOME', 'https://www.mysite.example');\nrequire_once ABSPATH . 'wp-settings.php';\n");
@@ -1056,7 +1056,7 @@ $log3 = (string) stream_get_contents($stream3);
 check('optional checks add progress stages', substr_count($log3, 'started') === Progress::STAGES + 2 && strpos($log3, '[8/8]') !== false && strpos($log3, '[9/') === false);
 
 $cli = function (string $arguments) use ($site3, $yaraWork): array {
-    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/wptriage') . ' scan ' . escapeshellarg($site3) . ' --no-db --no-vulns --offline --format=json --cache-dir=' . escapeshellarg($yaraWork) . ' ' . $arguments . ' 2>&1', $lines, $code);
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/wpavscan') . ' scan ' . escapeshellarg($site3) . ' --no-db --no-vulns --offline --format=json --cache-dir=' . escapeshellarg($yaraWork) . ' ' . $arguments . ' 2>&1', $lines, $code);
     return [$code, implode("\n", $lines)];
 };
 check('invalid level is refused', $cli('--level=4')[0] === 2);

@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Flags code written to hide what it does, whatever that turns out to be.

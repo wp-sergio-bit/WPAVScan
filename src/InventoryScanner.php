@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Flags unverified code in places attackers favor, even when the code itself looks clean. */
 final class InventoryScanner

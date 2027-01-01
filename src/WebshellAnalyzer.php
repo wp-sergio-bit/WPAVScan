@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Recognizes attacker tools by what they can do rather than by their names, which change constantly.

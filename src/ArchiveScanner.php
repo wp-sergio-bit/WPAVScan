@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Reads code inside zip, tar, and gzip files without extracting anything to disk.

@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Compares core, plugins and themes with official releases. Returns the set of proven-identical files. */
 final class IntegrityScanner

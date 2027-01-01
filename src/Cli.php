@@ -1,17 +1,17 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 final class Cli
 {
     const VERSION = '0.1.0';
 
     const USAGE = <<<'TXT'
-wptriage: read-only WordPress compromise triage
+wpavscan: read-only WordPress malware scanner
 
 Usage:
-  wptriage scan <path> [options]
-  wptriage --version
+  wpavscan scan <path> [options]
+  wpavscan --version
 
 Options:
   --format=text|json     Output format (default: text)
@@ -30,7 +30,7 @@ Options:
   --since=<YYYY-MM-DD>   List unverified code changed on or after this date
   --no-vulns             Skip the known-vulnerability check
   --offline              Use cached reference data only
-  --cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
+  --cache-dir=<dir>      Reference data cache (default: ~/.cache/wpavscan)
   --no-color             Disable terminal colors
   --progress             Print status to stderr even when it is not a terminal
   --no-progress          Do not print scan status
@@ -55,7 +55,7 @@ TXT;
         try {
             return $this->dispatch(array_slice($argv, 1));
         } catch (\Throwable $e) {
-            fwrite(STDERR, 'wptriage: ' . Util::clean($e->getMessage(), 400) . "\n");
+            fwrite(STDERR, 'wpavscan: ' . Util::clean($e->getMessage(), 400) . "\n");
             return 2;
         }
     }
@@ -64,7 +64,7 @@ TXT;
     {
         [$options, $positional] = $this->parse($args);
         if (isset($options['version'])) {
-            echo 'wptriage ' . self::VERSION . "\n";
+            echo 'wpavscan ' . self::VERSION . "\n";
             return 0;
         }
         if (isset($options['help']) || $positional === []) {
@@ -72,7 +72,7 @@ TXT;
             return isset($options['help']) ? 0 : 2;
         }
         if ($positional[0] !== 'scan' || count($positional) !== 2) {
-            throw new \InvalidArgumentException('Expected: wptriage scan <path>');
+            throw new \InvalidArgumentException('Expected: wpavscan scan <path>');
         }
 
         $format = $options['format'] ?? 'text';
@@ -95,7 +95,7 @@ TXT;
             $this->assertOutsideSite($output, $site->root);
         }
 
-        $cache = $options['cache-dir'] ?? ((getenv('HOME') ?: sys_get_temp_dir()) . '/.cache/wptriage');
+        $cache = $options['cache-dir'] ?? ((getenv('HOME') ?: sys_get_temp_dir()) . '/.cache/wpavscan');
         $this->assertCacheOutsideSite($cache, $site->root);
         $scan = $this->scanOptions($options, $cache, $site->root);
         $client = new ChecksumClient($cache, isset($options['offline']));

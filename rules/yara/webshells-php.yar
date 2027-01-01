@@ -3,7 +3,7 @@
   Author:  Arnim Rupp (https://github.com/ruppde)
   Source:  https://github.com/Neo23x0/signature-base/blob/1e703c529e2cad86c564aed3b973f7b5ffcdcc32/yara/gen_webshells.yar
   License: Detection Rule License (DRL) 1.1, https://github.com/Neo23x0/signature-base/blob/master/LICENSE
-           These rules are not covered by the GPL that applies to the rest of wptriage.
+           These rules are not covered by the GPL that applies to the rest of WPAVScan.
   Changes: the ASP, JSP, and generic operating system rules were left out. The rules kept here are unmodified
            apart from trailing whitespace.
 */

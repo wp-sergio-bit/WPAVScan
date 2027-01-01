@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Walks a tree without following symlinks, so a link cannot pull the scan outside the site. */
 final class FileWalker

@@ -58,7 +58,7 @@ Each finding explains why it matters, and the report ends with a timeline of whe
 Requires PHP 7.4+ with `tokenizer` and `json`. `curl` is needed for checksums, `mysqli` for the database audit, and `zip` for theme verification.
 
 ```bash
-git clone https://github.com/wpmalware-removal/WPAVScan.git
+git clone https://github.com/wp-sergio-bit/WPAVScan.git
 cd WPAVScan
 php bin/wpavscan scan /var/www/example
 ```
@@ -196,7 +196,7 @@ php bin/wpavscan scan /var/www/example --since=2026-11-01
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and the [releases page](https://github.com/wpmalware-removal/WPAVScan/releases) for downloads.
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and the [releases page](https://github.com/wp-sergio-bit/WPAVScan/releases) for downloads.
 
 ## Need a hand with a hacked site?
 

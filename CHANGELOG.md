@@ -1,6 +1,6 @@
 # Version history
 
-Changes that users of WPAVScan will notice. Downloads for each version are on the [releases page](https://github.com/wpmalware-removal/WPAVScan/releases).
+Changes that users of WPAVScan will notice. Downloads for each version are on the [releases page](https://github.com/wp-sergio-bit/WPAVScan/releases).
 
 Early downloads of 0.1.0 and 0.2.0 were called wptriage. The current downloads of both versions contain the same scanner under its new name.
 
@@ -30,5 +30,5 @@ First public release.
 - Shows a timeline of when flagged files changed, and can write the report as JSON.
 - Optional: deeper scan levels, YARA rules, known vulnerable versions, and vulnerable-code checks.
 
-[0.2.0]: https://github.com/wpmalware-removal/WPAVScan/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/wpmalware-removal/WPAVScan/releases/tag/v0.1.0
+[0.2.0]: https://github.com/wp-sergio-bit/WPAVScan/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/wp-sergio-bit/WPAVScan/releases/tag/v0.1.0

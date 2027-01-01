@@ -1,5 +1,5 @@
 {
-    "name": "wpmalware-removal/wpavscan",
+    "name": "wp-sergio-bit/wpavscan",
     "description": "Read-only WordPress malware scanner: integrity, unverified code, behavior, and database checks.",
     "type": "project",
     "license": "GPL-2.0-or-later",

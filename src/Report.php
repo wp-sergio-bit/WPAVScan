@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 final class Report
 {
@@ -114,7 +114,7 @@ final class Report
     public function toArray(string $minSeverity): array
     {
         return [
-            'tool' => ['name' => 'wptriage', 'version' => Cli::VERSION],
+            'tool' => ['name' => 'wpavscan', 'version' => Cli::VERSION],
             'site' => $this->site,
             'complete' => $this->isComplete(),
             'gaps' => $this->gaps,

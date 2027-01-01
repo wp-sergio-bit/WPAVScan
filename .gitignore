@@ -4,3 +4,4 @@
 *.report.json
 .agents/hooks.json
 .cursor/hooks.json
+PROJECT.md

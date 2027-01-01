@@ -1,8 +1,8 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
-/** Scan settings chosen on the command line. The defaults match a plain "wptriage scan". */
+/** Scan settings chosen on the command line. The defaults match a plain "wpavscan scan". */
 final class Options
 {
     const NORMAL = 1;

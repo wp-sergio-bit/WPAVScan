@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Finds PHP inside files that should not contain any, such as images, styles, and archives. */
 final class HiddenPhp

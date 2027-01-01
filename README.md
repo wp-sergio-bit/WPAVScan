@@ -1,16 +1,16 @@
-# wptriage: WordPress Malware Triage Scanner
+# WPAVScan: WordPress Malware Scanner
 
 **Find out what happened to a hacked WordPress site without touching it.**
 
-wptriage is a free, read-only command-line scanner for WordPress incident response. In one pass it shows what differs from the official release, which code nobody can vouch for, and what is hiding in the database where file scanners never look.
+WPAVScan is a free, read-only command-line scanner for WordPress incident response. In one pass it shows what differs from the official release, which code nobody can vouch for, and what is hiding in the database where file scanners never look.
 
 [![License: GPL v2+](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
 ![PHP 7.4+](https://img.shields.io/badge/PHP-7.4%2B-777bb4.svg)
 ![Read-only](https://img.shields.io/badge/site%20access-read--only-2ea44f.svg)
 
-## Why wptriage
+## Why WPAVScan
 
-Most malware scanners match signatures, and attackers change signatures every week. wptriage takes a different approach.
+Most malware scanners match signatures, and attackers change signatures every week. WPAVScan takes a different approach.
 
 - **It proves files clean instead of guessing.** Core, plugins, and themes are hashed against official WordPress.org releases. Anything identical is cleared, so you only review what is actually different.
 - **It reads what code does, not what it is called.** A file manager is recognized because a visitor can make it list, write, and delete files, whatever its name. The same goes for uploaders, credential harvesters, and secret-token backdoors.
@@ -58,19 +58,19 @@ Each finding explains why it matters, and the report ends with a timeline of whe
 Requires PHP 7.4+ with `tokenizer` and `json`. `curl` is needed for checksums, `mysqli` for the database audit, and `zip` for theme verification.
 
 ```bash
-git clone https://github.com/wpmalware-removal/wordpress-malware-triage-scanner.git
-cd wordpress-malware-triage-scanner
-php bin/wptriage scan /var/www/example
+git clone https://github.com/wpmalware-removal/WPAVScan.git
+cd WPAVScan
+php bin/wpavscan scan /var/www/example
 ```
 
 Build a single-file version to copy to a server:
 
 ```bash
 php -d phar.readonly=0 build/build-phar.php
-php dist/wptriage.phar scan /var/www/example
+php dist/wpavscan.phar scan /var/www/example
 ```
 
-Keep the tool and its reports outside the site. wptriage refuses to write a report or cache inside the scanned directory.
+Keep the tool and its reports outside the site. WPAVScan refuses to write a report or cache inside the scanned directory.
 
 ## What it checks
 
@@ -104,7 +104,7 @@ You can reproduce both numbers with the scripts in [Development](#development).
 ## Usage
 
 ```text
-wptriage scan <path> [options]
+wpavscan scan <path> [options]
 
 --format=text|json     Output format (default: text)
 --output=<file>        Write the report to a file outside the scanned site
@@ -121,13 +121,13 @@ wptriage scan <path> [options]
 --since=<YYYY-MM-DD>   List unverified code changed on or after this date
 --no-vulns             Skip the known-vulnerability check
 --offline              Use cached reference data only
---cache-dir=<dir>      Reference data cache (default: ~/.cache/wptriage)
+--cache-dir=<dir>      Reference data cache (default: ~/.cache/wpavscan)
 --no-color             Disable terminal colors
 --progress             Print status to stderr even when it is not a terminal
 --no-progress          Do not print scan status
 ```
 
-In a terminal, scan status updates live on stderr. When stderr is redirected, wptriage stays silent unless you pass `--progress`, which prints plain log lines. The report on stdout is never affected.
+In a terminal, scan status updates live on stderr. When stderr is redirected, WPAVScan stays silent unless you pass `--progress`, which prints plain log lines. The report on stdout is never affected.
 
 ### Scan levels
 
@@ -157,7 +157,7 @@ To find the likely entry point, set a free [Wordfence Intelligence](https://www.
 
 ```bash
 export WORDFENCE_API_KEY=your_key
-php bin/wptriage scan /var/www/example --since=2026-11-01
+php bin/wpavscan scan /var/www/example --since=2026-11-01
 ```
 
 | Exit code | Meaning |
@@ -196,11 +196,11 @@ php bin/wptriage scan /var/www/example --since=2026-11-01
 
 ## Version history
 
-See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and the [releases page](https://github.com/wpmalware-removal/wordpress-malware-triage-scanner/releases) for downloads.
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version, and the [releases page](https://github.com/wpmalware-removal/WPAVScan/releases) for downloads.
 
 ## Need a hand with a hacked site?
 
-wptriage tells you what is wrong. Fixing it safely is the harder part: removing every backdoor, closing the entry point, and getting the site off blocklists without breaking it.
+WPAVScan tells you what is wrong. Fixing it safely is the harder part: removing every backdoor, closing the entry point, and getting the site off blocklists without breaking it.
 
 If you would rather hand that off, [WP Malware Removal](https://wpmalware-removal.com/) offers fixed-price WordPress malware cleanup, done by hand by the maintainer of this tool. See the [security services](https://wpmalware-removal.com/wordpress-security-services) or [get help with a hacked site](https://wpmalware-removal.com/contact).
 

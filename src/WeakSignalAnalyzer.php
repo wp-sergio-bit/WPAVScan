@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Hints that are common in malware but also normal in honest code. Used only at level 3.

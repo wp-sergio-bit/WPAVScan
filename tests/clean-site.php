@@ -3,18 +3,18 @@
 // Guards against false positives. The site must contain only official, unmodified packages.
 // Part 1 needs a full clean scan. Part 2 runs the heuristics on every file, ignoring verification.
 
-namespace WPTriage\Tests;
+namespace WPAVScan\Tests;
 
-use WPTriage\BehaviorAnalyzer;
-use WPTriage\ChecksumClient;
-use WPTriage\Indicators;
-use WPTriage\JsAnalyzer;
-use WPTriage\Scanner;
-use WPTriage\Site;
-use WPTriage\Util;
+use WPAVScan\BehaviorAnalyzer;
+use WPAVScan\ChecksumClient;
+use WPAVScan\Indicators;
+use WPAVScan\JsAnalyzer;
+use WPAVScan\Scanner;
+use WPAVScan\Site;
+use WPAVScan\Util;
 
 spl_autoload_register(function ($class) {
-    if (strpos($class, 'WPTriage\\') === 0 && strpos($class, 'Tests') === false) {
+    if (strpos($class, 'WPAVScan\\') === 0 && strpos($class, 'Tests') === false) {
         require dirname(__DIR__) . '/src/' . substr($class, 9) . '.php';
     }
 });
@@ -24,7 +24,7 @@ if (!isset($argv[1])) {
     fwrite(STDERR, "Usage: php tests/clean-site.php <wordpress-root> [cache-dir]\n");
     exit(2);
 }
-$cache = $argv[2] ?? sys_get_temp_dir() . '/wptriage-clean-site-cache';
+$cache = $argv[2] ?? sys_get_temp_dir() . '/wpavscan-clean-site-cache';
 $site = Site::detect($argv[1]);
 $report = (new Scanner(new ChecksumClient($cache), Indicators::load(dirname(__DIR__) . '/rules/indicators.json')))->scan($site, null);
 $findings = $report->findings('low');

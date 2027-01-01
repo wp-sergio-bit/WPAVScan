@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Looks for high-signal malicious JavaScript in unverified files and stored content.

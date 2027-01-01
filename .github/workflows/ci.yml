@@ -21,7 +21,7 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: curl, mysqli, pdo_sqlite, tokenizer, zip
           coverage: none
-      - run: find src bin tests build -type f \( -name '*.php' -o -name wptriage \) -print0 | xargs -0 -n1 php -l
+      - run: find src bin tests build -type f \( -name '*.php' -o -name wpavscan \) -print0 | xargs -0 -n1 php -l
       - run: php tests/run.php
       - run: php -d phar.readonly=0 build/build-phar.php
-      - run: php dist/wptriage.phar --version
+      - run: php dist/wpavscan.phar --version

@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Looks for code stored in the database itself: triggers, scheduled events, and routines.

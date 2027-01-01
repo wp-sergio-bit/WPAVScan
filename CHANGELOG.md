@@ -1,6 +1,16 @@
 # Version history
 
-Changes that users of wptriage will notice. Downloads for each version are on the [releases page](https://github.com/wpmalware-removal/wordpress-malware-triage-scanner/releases).
+Changes that users of WPAVScan will notice. Downloads for each version are on the [releases page](https://github.com/wpmalware-removal/WPAVScan/releases).
+
+## [Unreleased]
+
+### Changed
+
+- The scanner is now called WPAVScan. It was called wptriage up to version 0.2.0, and those downloads keep the old file name. If you have scripts that use it, update these names:
+  - The command is `bin/wpavscan`, and the single-file version is `wpavscan.phar`.
+  - In JSON reports, `tool.name` is `wpavscan`.
+  - The default cache folder is `~/.cache/wpavscan`. You can delete `~/.cache/wptriage`.
+  - The PHP namespace is `WPAVScan`.
 
 ## [0.2.0] - 2026-12-31
 
@@ -28,5 +38,6 @@ First public release.
 - Shows a timeline of when flagged files changed, and can write the report as JSON.
 - Optional: deeper scan levels, YARA rules, known vulnerable versions, and vulnerable-code checks.
 
-[0.2.0]: https://github.com/wpmalware-removal/wordpress-malware-triage-scanner/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/wpmalware-removal/wordpress-malware-triage-scanner/releases/tag/v0.1.0
+[Unreleased]: https://github.com/wpmalware-removal/WPAVScan/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/wpmalware-removal/WPAVScan/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/wpmalware-removal/WPAVScan/releases/tag/v0.1.0

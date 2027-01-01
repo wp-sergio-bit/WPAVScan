@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Reports scan status on stderr, so stdout stays reserved for the report. */
 final class Progress

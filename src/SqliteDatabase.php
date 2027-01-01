@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Reads a SQLite copy of the WordPress tables, opened read-only. */
 final class SqliteDatabase extends Database

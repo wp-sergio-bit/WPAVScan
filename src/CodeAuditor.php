@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Looks for vulnerable code in plugins and themes: the way in, not the malware. Used by --audit-code.

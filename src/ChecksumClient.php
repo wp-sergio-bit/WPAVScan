@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Fetches official WordPress.org reference data over verified TLS and caches it outside the site. */
 class ChecksumClient
@@ -182,7 +182,7 @@ class ChecksumClient
             CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_CONNECTTIMEOUT => 10,
             CURLOPT_TIMEOUT => 120,
-            CURLOPT_USERAGENT => 'wptriage/' . Cli::VERSION,
+            CURLOPT_USERAGENT => 'wpavscan/' . Cli::VERSION,
             CURLOPT_NOPROGRESS => false,
             CURLOPT_PROGRESSFUNCTION => function ($c, $total, $received) {
                 return $received > self::MAX_DOWNLOAD ? 1 : 0;

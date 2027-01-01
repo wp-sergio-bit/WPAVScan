@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /** Reads site metadata as text. Nothing from the scanned site is ever included or executed. */
 final class Site

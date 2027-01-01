@@ -1,6 +1,6 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
  * Finds leftovers that a visitor could download or run: logs, database dumps, wp-config.php copies,

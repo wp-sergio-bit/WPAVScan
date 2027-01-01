@@ -1,9 +1,9 @@
 <?php
 
-namespace WPTriage;
+namespace WPAVScan;
 
 /**
- * Runs an installed YARA program on unverified files. wptriage works without it.
+ * Runs an installed YARA program on unverified files. WPAVScan works without it.
  * The program gets a list of files and never a shell command, because file names are attacker-controlled.
  */
 final class YaraScanner

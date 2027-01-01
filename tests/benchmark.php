@@ -4,19 +4,19 @@
 // Samples are read and tokenized only. They are never included, executed, copied, or modified.
 // The site tree is virtual, so each sample goes through the real scanner at its recorded path.
 
-namespace WPTriage\Tests;
+namespace WPAVScan\Tests;
 
-use WPTriage\ChecksumClient;
-use WPTriage\ConfigAuditor;
-use WPTriage\Finding;
-use WPTriage\Indicators;
-use WPTriage\Report;
-use WPTriage\Scanner;
-use WPTriage\Site;
-use WPTriage\Util;
+use WPAVScan\ChecksumClient;
+use WPAVScan\ConfigAuditor;
+use WPAVScan\Finding;
+use WPAVScan\Indicators;
+use WPAVScan\Report;
+use WPAVScan\Scanner;
+use WPAVScan\Site;
+use WPAVScan\Util;
 
 spl_autoload_register(function ($class) {
-    if (strpos($class, 'WPTriage\\') === 0 && strpos($class, 'Tests') === false) {
+    if (strpos($class, 'WPAVScan\\') === 0 && strpos($class, 'Tests') === false) {
         require dirname(__DIR__) . '/src/' . substr($class, 9) . '.php';
     }
 });
@@ -24,7 +24,7 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 ini_set('display_errors', 'stderr');
 ini_set('memory_limit', '2G');
 
-$options = ['wp' => '7.1', 'cache' => sys_get_temp_dir() . '/wptriage-benchmark-cache', 'json' => null];
+$options = ['wp' => '7.1', 'cache' => sys_get_temp_dir() . '/wpavscan-benchmark-cache', 'json' => null];
 $corpus = null;
 foreach (array_slice($argv, 1) as $arg) {
     if (preg_match('/^--(wp|cache|json)=(.+)$/', $arg, $m)) {
